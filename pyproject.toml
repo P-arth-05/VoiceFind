@@ -1,0 +1,58 @@
+[project]
+name = "voicefind"
+version = "0.1.0"
+description = "Voice-driven hybrid retrieval system for personal file search, with ASR robustness evaluation."
+requires-python = ">=3.12.10,<3.13"
+dependencies = [
+    "pyyaml",
+    "pymupdf",
+    "python-docx",
+    "python-pptx",
+    "rank-bm25",
+    "faiss-cpu",
+    # >=6.0 for get_embedding_dimension(), which replaced
+    # get_sentence_embedding_dimension() (used by indexing/embedder.py).
+    "sentence-transformers>=6.0",
+    "ranx",
+    "pandas",
+    "faster-whisper",
+    # faster-whisper 1.2.1 calls av.open(metadata_errors=...), which PyAV removed in 19.x.
+    # av<15 has no cp312 Windows wheel, so 18.x is the usable range.
+    "av>=18,<19",
+    "fastapi",
+    "uvicorn",
+    "pydantic",
+    "python-multipart",
+    "streamlit",
+    "httpx",
+]
+
+# Dependencies are added incrementally, milestone by milestone (ARCHITECTURE.md §17), not all
+# at once. Declared so far: pyyaml (M0 config), pymupdf/python-docx/python-pptx (M1 loaders),
+# rank-bm25 (M3), faiss-cpu + sentence-transformers (M4 dense; also M6's cross-encoder).
+# Still to come at the milestone that first uses each: ranx + pandas (M8), faster-whisper (M9),
+# fastapi + uvicorn + pydantic (M12), streamlit (M15).
+
+[project.optional-dependencies]
+dev = ["pytest", "httpx"]
+# Local answer generation. Installed separately on Windows: the sdist exceeds the 260-char path
+# limit, so use the prebuilt wheel index (see README).
+rag = ["llama-cpp-python"]
+
+[project.scripts]
+voicefind-api = "voicefind.api.main:main"
+# No console scripts for the eval harness on purpose: `eval/` lives outside the installed
+# package (ARCHITECTURE.md §3 keeps the research harness separate from the application), and it
+# resolves dataset paths relative to the repo. Run it as `python -m eval.report` from the repo
+# root instead.
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+testpaths = ["tests"]

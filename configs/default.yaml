@@ -1,0 +1,44 @@
+logging:
+  level: INFO
+
+paths:
+  data_dir: data
+  index_dir: data/index
+  audio_cache_dir: data/audio_cache
+  store_db: data/index/store.sqlite3
+  bm25_index: data/index/bm25.json
+
+ingestion:
+  # Document roots to scan. Empty by default: the user must opt in explicitly, and the scanner
+  # refuses paths resolving outside these roots (ARCHITECTURE.md §14).
+  roots: []
+  pdf_min_chars_per_page: 32
+
+chunking:
+  # Measured in whitespace-delimited words, not model tokens (no tokenizer until M4).
+  # ~220/40 words approximates ARCHITECTURE.md §16's ~300 tokens with ~18% overlap.
+  chunk_size_words: 220
+  chunk_overlap_words: 40
+
+retrieval:
+  embedding_model: sentence-transformers/all-MiniLM-L6-v2
+  cross_encoder_model: cross-encoder/ms-marco-MiniLM-L-6-v2
+  rrf_k: 60
+  retrieval_pool_size: 100
+  rerank_pool_size: 20
+  top_k: 10
+  # Off by default; a filtered run is its own evaluation condition (ARCHITECTURE.md §6).
+  filters_enabled: false
+
+# Answer generation. Local GGUF inference only — there is no cloud backend (ARCHITECTURE.md §14).
+# Set backend: llama_cpp and point model_path at a local .gguf file to enable it.
+rag:
+  backend: none
+  model_path: null
+  max_passages: 5
+
+# Spoken answers via Windows SAPI, fully offline. Set backend: sapi to enable.
+tts:
+  backend: none
+  rate: 0
+  voice: null
