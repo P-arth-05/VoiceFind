@@ -22,6 +22,42 @@ def test_scan_reports_new_files(tmp_path: Path):
     assert diff.changed == [] and diff.unchanged == [] and diff.deleted == []
 
 
+def test_scan_skips_office_lock_and_macos_metadata_files(tmp_path: Path):
+    """`~$x.docx` exists while a document is open in Office and would crash the DOCX loader;
+    `._x.pdf` comes from unpacked macOS archives. Neither is a real document."""
+    write(tmp_path / "real.txt", "real")
+    (tmp_path / "~$report.docx").write_bytes(b"lock file")
+    (tmp_path / "._notes.pdf").write_bytes(b"apple double")
+
+    diff = scan([tmp_path])
+
+    assert [Path(f.path).name for f in diff.new] == ["real.txt"]
+
+
+def test_is_indexable_document_rules():
+    from voicefind.ingestion.scanner import is_indexable_document
+
+    assert is_indexable_document("notes.pdf")
+    assert is_indexable_document("lecture.pptx")
+    assert not is_indexable_document("~$lecture.pptx")
+    assert not is_indexable_document("._notes.pdf")
+    assert not is_indexable_document("lecture.ppt")
+    assert not is_indexable_document("script.py")
+
+
+def test_list_documents_matches_what_scan_indexes(tmp_path: Path):
+    from voicefind.ingestion.scanner import list_documents
+
+    write(tmp_path / "a.txt", "a")
+    write(tmp_path / "sub" / "b.txt", "b")
+    (tmp_path / "~$c.docx").write_bytes(b"lock")
+
+    listed = {path.name for path in list_documents(tmp_path)}
+    scanned = {Path(f.path).name for f in scan([tmp_path]).new}
+
+    assert listed == scanned == {"a.txt", "b.txt"}
+
+
 def test_scan_ignores_unsupported_filetypes(tmp_path: Path):
     write(tmp_path / "keep.txt", "keep")
     write(tmp_path / "skip.csv", "skip")

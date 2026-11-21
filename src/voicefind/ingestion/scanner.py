@@ -54,9 +54,9 @@ def scan(
     seen: set[str] = set()
 
     for file_path in _walk_supported_files(roots):
-        filetype = filetype_of(file_path)
-        if filetype is None:
+        if not is_indexable_document(file_path):
             continue
+        filetype = filetype_of(file_path)
 
         doc_id = compute_doc_id(file_path)
         try:
@@ -85,6 +85,24 @@ def scan(
 
     diff.deleted = [doc_id for doc_id in known if doc_id not in seen]
     return diff
+
+
+_NON_DOCUMENT_PREFIXES = (
+    "~$",  # Office lock file, present while a DOCX/PPTX is open; not a real document
+    "._",  # macOS AppleDouble metadata, e.g. from unpacked zips
+)
+
+
+def is_indexable_document(path: str | Path) -> bool:
+    """The single definition of "a corpus document", shared by the scanner and the evaluation
+    manifest so that what is frozen is exactly what gets indexed."""
+    name = Path(path).name
+    return filetype_of(path) is not None and not name.startswith(_NON_DOCUMENT_PREFIXES)
+
+
+def list_documents(root: str | Path) -> list[Path]:
+    """Every indexable document under `root`, resolved and sorted."""
+    return [path for path in _walk_supported_files([root]) if is_indexable_document(path)]
 
 
 def _walk_supported_files(roots: Iterable[str | Path]) -> Iterable[Path]:

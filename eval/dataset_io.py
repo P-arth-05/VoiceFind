@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from voicefind.common.types import QueryRecord, RelevanceJudgment, compute_content_hash
+from voicefind.ingestion.scanner import is_indexable_document, list_documents
 
 
 class DatasetError(RuntimeError):
@@ -32,9 +33,18 @@ class CorpusManifest:
         return [base / relative for relative in sorted(self.documents)]
 
     def verify(self, base: Path) -> None:
-        """Confirm every manifest entry exists on disk with the recorded hash. A mismatch means
-        the corpus changed under the experiment, which invalidates comparability."""
+        """Confirm the corpus on disk is exactly the manifest: every entry present with its
+        recorded hash, and no indexable document present that the manifest doesn't list.
+
+        The extra-file check matters because evaluation indexes the whole root: a document
+        added after freezing would otherwise change the corpus while every listed hash still
+        matched."""
         problems: list[str] = []
+        root = Path(base).resolve()
+        on_disk = {path.relative_to(root).as_posix() for path in list_documents(root)}
+        for extra in sorted(on_disk - set(self.documents)):
+            problems.append(f"not in manifest: {extra}")
+
         for relative, expected in sorted(self.documents.items()):
             path = base / relative
             if not path.is_file():
@@ -62,10 +72,20 @@ def load_corpus_manifest(path: str | Path) -> CorpusManifest:
     return CorpusManifest(root=root, documents=documents)
 
 
-def write_corpus_manifest(path: str | Path, root: str | Path, paths: Iterable[Path]) -> CorpusManifest:
-    base = Path(root)
+def write_corpus_manifest(
+    path: str | Path,
+    root: str | Path,
+    paths: Iterable[Path] | None = None,
+) -> CorpusManifest:
+    """Freeze a corpus. With `paths` omitted, every indexable document under `root` is
+    included; given `paths`, non-documents (lock files, unsupported types) are filtered out so
+    the manifest can never list something the indexer would skip."""
+    base = Path(root).resolve()
+    candidates = list_documents(base) if paths is None else [Path(p).resolve() for p in paths]
     documents = {
-        Path(p).relative_to(base).as_posix(): compute_content_hash(p) for p in sorted(paths)
+        candidate.relative_to(base).as_posix(): compute_content_hash(candidate)
+        for candidate in sorted(candidates)
+        if candidate.is_file() and is_indexable_document(candidate)
     }
     manifest = CorpusManifest(root=base.as_posix(), documents=documents)
     target = Path(path)

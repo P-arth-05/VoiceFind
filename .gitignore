@@ -8,3 +8,12 @@ dist/
 
 # Derived/runtime artifacts only — never original user documents (see ARCHITECTURE.md §14)
 data/
+
+# The evaluation dataset is personal data and stays local: the manifest lists personal document
+# paths; queries hold transcripts of the user's speech; qrels tie intents to personal documents;
+# audio/ holds voice recordings. Each file is named explicitly so eval/dataset/README.md (and
+# anything else added deliberately) remains trackable.
+eval/dataset/corpus_manifest.json
+eval/dataset/queries.jsonl
+eval/dataset/qrels.tsv
+eval/dataset/audio/

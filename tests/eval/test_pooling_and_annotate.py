@@ -226,13 +226,22 @@ def test_stats_only_mode_prints_coverage(tmp_path: Path, capsys):
     assert "found by only one condition/source" in output
 
 
-def test_eval_dataset_directory_contains_no_synthetic_data():
-    """Guard: fixtures live in tmp_path, never in the real dataset directory (CLAUDE.md §2.4)."""
+def test_eval_dataset_directory_holds_only_the_real_dataset_files():
+    """Guard: test fixtures live in tmp_path, never in the real dataset directory
+    (CLAUDE.md §2.4). Only the files the collection protocol produces may appear here."""
+    allowed = {
+        ".gitkeep",
+        "README.md",
+        "corpus_manifest.json",
+        "queries.jsonl",
+        "qrels.tsv",
+        "audio",
+    }
     dataset_dir = Path("eval/dataset")
     if not dataset_dir.exists():
         return
     for path in dataset_dir.iterdir():
-        assert path.name in {".gitkeep", "README.md"}, (
+        assert path.name in allowed, (
             f"unexpected file in eval/dataset: {path.name} — the real dataset must be "
             "human-authored, and nothing synthetic belongs here"
         )

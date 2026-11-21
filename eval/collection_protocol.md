@@ -19,11 +19,19 @@ python -c "
 from pathlib import Path
 from eval.dataset_io import write_corpus_manifest
 root = Path('C:/path/to/your/documents')
-write_corpus_manifest('eval/dataset/corpus_manifest.json', root, root.rglob('*'))
+write_corpus_manifest('eval/dataset/corpus_manifest.json', root)
 "
 ```
 
-The runner re-verifies every hash before each run and refuses to proceed on a mismatch.
+With no file list given, every indexable document under the root is frozen. Office `~$` lock
+files, macOS `._` files and unsupported types are excluded automatically, so the manifest lists
+exactly what the indexer will see.
+
+The runner re-verifies the corpus before each run and refuses to proceed if any listed document
+is missing or changed, **or if an unlisted document has been added**.
+
+The manifest records every document's relative path, which can expose personal filenames, so it
+is git-ignored and stays on the machine that holds the corpus. Don't commit it.
 
 Target: enough documents that retrieval is non-trivial. A handful of files makes every condition
 score 1.0 and measures nothing.

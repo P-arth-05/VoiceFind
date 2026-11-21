@@ -171,6 +171,62 @@ def test_manifest_verify_detects_missing_document(tmp_path: Path):
         load_corpus_manifest(manifest_path).verify(corpus)
 
 
+def test_manifest_verify_detects_a_document_added_after_freezing(tmp_path: Path):
+    """Evaluation indexes the whole root, so an unlisted document silently changes the corpus."""
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    (corpus / "a.txt").write_text("alpha", encoding="utf-8")
+    manifest_path = tmp_path / "manifest.json"
+    write_corpus_manifest(manifest_path, corpus)
+
+    (corpus / "sub").mkdir()
+    (corpus / "sub" / "late.txt").write_text("added later", encoding="utf-8")
+
+    with pytest.raises(DatasetError, match="not in manifest: sub/late.txt"):
+        load_corpus_manifest(manifest_path).verify(corpus)
+
+
+def test_manifest_ignores_non_documents_added_after_freezing(tmp_path: Path):
+    """Lock files, macOS metadata and unsupported types are never indexed, so they must not
+    invalidate a frozen corpus."""
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    (corpus / "a.docx").write_bytes(b"pretend docx")
+    manifest_path = tmp_path / "manifest.json"
+    write_corpus_manifest(manifest_path, corpus)
+
+    (corpus / "~$a.docx").write_bytes(b"lock")
+    (corpus / "._a.pdf").write_bytes(b"apple double")
+    (corpus / "notes.md").write_text("unsupported type", encoding="utf-8")
+
+    load_corpus_manifest(manifest_path).verify(corpus)
+
+
+def test_write_manifest_without_paths_freezes_every_document(tmp_path: Path):
+    corpus = tmp_path / "corpus"
+    (corpus / "nested").mkdir(parents=True)
+    (corpus / "a.txt").write_text("alpha", encoding="utf-8")
+    (corpus / "nested" / "b.pdf").write_bytes(b"%PDF fake")
+    (corpus / "~$b.pptx").write_bytes(b"lock")
+    (corpus / "script.py").write_text("print()", encoding="utf-8")
+
+    manifest = write_corpus_manifest(tmp_path / "m.json", corpus)
+
+    assert set(manifest.documents) == {"a.txt", "nested/b.pdf"}
+
+
+def test_write_manifest_filters_non_documents_from_explicit_paths(tmp_path: Path):
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    (corpus / "a.txt").write_text("alpha", encoding="utf-8")
+    (corpus / "~$a.docx").write_bytes(b"lock")
+    (corpus / "image.jpg").write_bytes(b"jpg")
+
+    manifest = write_corpus_manifest(tmp_path / "m.json", corpus, list(corpus.rglob("*")))
+
+    assert set(manifest.documents) == {"a.txt"}
+
+
 def test_manifest_rejects_empty_document_set(tmp_path: Path):
     path = tmp_path / "manifest.json"
     path.write_text(json.dumps({"root": ".", "documents": {}}), encoding="utf-8")
