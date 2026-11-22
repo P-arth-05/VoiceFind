@@ -12,7 +12,7 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from voicefind.asr.whisper_transcriber import Transcriber, WhisperTranscriber
+from voicefind.asr.whisper_transcriber import SampleTranscriber, Transcriber, WhisperTranscriber
 from voicefind.chunking.sliding_window import SlidingWindowChunker
 from voicefind.common.config import AppConfig
 from voicefind.indexing.embedder import Embedder, SentenceTransformerEmbedder
@@ -34,6 +34,7 @@ class Capabilities:
     dense_retrieval: bool = False
     reranking: bool = False
     voice_queries: bool = False
+    live_transcription: bool = False
     answer_generation: bool = False
     spoken_answers: bool = False
 
@@ -42,6 +43,7 @@ class Capabilities:
             "dense_retrieval": self.dense_retrieval,
             "reranking": self.reranking,
             "voice_queries": self.voice_queries,
+            "live_transcription": self.live_transcription,
             "answer_generation": self.answer_generation,
             "spoken_answers": self.spoken_answers,
         }
@@ -55,6 +57,9 @@ class AppState:
     embedder: Embedder | None = None
     reranker: Reranker | None = None
     transcriber: Transcriber | None = None
+    # Fast model for live partial captions only; the final transcript always comes from
+    # `transcriber`, which is also the model the evaluation measures.
+    preview_transcriber: SampleTranscriber | None = None
     answer_generator: AnswerGenerator | None = None
     tts: TextToSpeech | None = None
     last_index_report: IndexReport | None = None
@@ -97,6 +102,7 @@ def build_state(
     embedder: Embedder | None = None,
     reranker: Reranker | None = None,
     transcriber: Transcriber | None = None,
+    preview_transcriber: SampleTranscriber | None = None,
     answer_generator: AnswerGenerator | None = None,
     tts: TextToSpeech | None = None,
     store: ChunkStore | None = None,
@@ -114,13 +120,19 @@ def build_state(
             SentenceTransformerCrossEncoder(config.retrieval.cross_encoder_model)
         )
     if transcriber is None and load_models:
-        transcriber = WhisperTranscriber()
+        transcriber = WhisperTranscriber(config.asr.model)
+    if preview_transcriber is None and load_models:
+        # Greedy decoding: partial captions favour latency over accuracy.
+        preview_transcriber = WhisperTranscriber(config.asr.preview_model, beam_size=1)
 
     # Both default to their Null implementations unless config names a backend (§12). An unknown
     # backend name raises rather than silently degrading.
     if answer_generator is None:
         answer_generator = build_answer_generator(
-            config.rag.backend, config.rag.model_path, config.rag.max_passages
+            config.rag.backend,
+            config.rag.model_path,
+            config.rag.max_passages,
+            assistant_name=config.rag.assistant_name,
         )
     if tts is None:
         tts = build_tts(config.tts.backend, config.tts.rate, config.tts.voice)
@@ -131,12 +143,17 @@ def build_state(
         embedder=embedder,
         reranker=reranker,
         transcriber=transcriber,
+        preview_transcriber=preview_transcriber,
         answer_generator=answer_generator,
         tts=tts,
         capabilities=Capabilities(
             dense_retrieval=embedder is not None,
             reranking=reranker is not None,
             voice_queries=transcriber is not None,
+            live_transcription=(
+                preview_transcriber is not None
+                and hasattr(transcriber, "transcribe_samples")
+            ),
             answer_generation=not isinstance(answer_generator, NullAnswerGenerator),
             spoken_answers=not isinstance(tts, NullTTS),
         ),

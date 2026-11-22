@@ -68,9 +68,50 @@ and hashed.
 ## Run
 
 ```bash
-python -m voicefind.api.main                    # API on 127.0.0.1:8000
-streamlit run src/voicefind/ui/streamlit_app.py # UI
+python -m voicefind.api.main --config configs/local.yaml   # API on 127.0.0.1:8000
 ```
+
+### Jarvis (React interface)
+
+Build it once (needs Node.js 20.19+), and the API serves it at **http://127.0.0.1:8000/app/**:
+
+```bash
+cd frontend
+npm install
+npm run build
+```
+
+Jarvis offers live captions while you speak, an animated assistant orb, result cards with
+highlighted passages, and grounded answers with clickable citations that can be read aloud.
+Captions while speaking come from a fast preview model (`asr.preview_model`); the transcript
+that is actually searched comes from `asr.model`, the same model the evaluation uses.
+
+For frontend development with hot reload, run `npm run dev` in `frontend/` while the API is
+running. Vite serves the app at http://localhost:5173/app/ and forwards API calls to port 8000.
+
+### Classic interface (fallback)
+
+Streamlit is kept as a simple fallback that doesn't need Node.js or a build step:
+
+```bash
+streamlit run src/voicefind/ui/streamlit_app.py   # http://localhost:8501
+```
+
+The API works the same whether or not the React app has been built.
+
+### Answers ("Jarvis")
+
+To get written answers, download a small GGUF model and point the config at it:
+
+```yaml
+rag:
+  backend: llama_cpp
+  model_path: data/models/qwen2.5-1.5b-instruct-q4_k_m.gguf
+  assistant_name: Jarvis
+```
+
+Answers are generated locally on the CPU. Expect a few seconds to around 30 seconds per answer,
+depending on hardware.
 
 The API binds to localhost and has no authentication, because it is a single-user local tool.
 Binding it to another interface logs a warning and is not recommended.

@@ -69,6 +69,25 @@ class SpeakRequest(BaseModel):
     text: str = Field(min_length=1)
 
 
+class AnswerRequest(BaseModel):
+    """Answer from passages the client already holds, so results can render before the slower
+    answer arrives without running retrieval twice."""
+
+    query: str = Field(min_length=1)
+    chunk_ids: list[str] = Field(min_length=1, max_length=20)
+
+
+class AnswerResponse(BaseModel):
+    answer: str | None = None
+    citations: list[str] = Field(default_factory=list)
+    model: str | None = None
+    refused: bool = False
+    # False when the model cited none of the passages it was given: the text may come from its
+    # general training data rather than the user's documents, so clients must not present it
+    # as an answer from the files.
+    grounded: bool = True
+
+
 class TranscriptionResponse(BaseModel):
     text: str
     model_name: str

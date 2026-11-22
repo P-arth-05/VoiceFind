@@ -93,6 +93,14 @@ class ScriptedTranscriber:
             model_name=self.model_name,
         )
 
+    def transcribe_samples(self, samples):
+        """In-memory variant; records how much audio it was given so tests can check that
+        live sessions pass the whole buffer."""
+        from voicefind.common.types import ASRResult
+
+        self.calls.append(f"samples:{len(samples)}")
+        return ASRResult(text=self.transcript, segments=[], model_name=self.model_name)
+
 
 @pytest.fixture
 def transcriber() -> ScriptedTranscriber:

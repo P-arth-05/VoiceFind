@@ -16,6 +16,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
 
+import numpy as np
+
 from voicefind.common.types import ASRResult
 
 DEFAULT_MODEL_NAME = "small.en"
@@ -23,10 +25,22 @@ DEFAULT_MODEL_NAME = "small.en"
 logger = logging.getLogger(__name__)
 
 
+SAMPLE_RATE = 16_000
+PREVIEW_MODEL_NAME = "tiny.en"
+
+
 class Transcriber(Protocol):
     model_name: str
 
     def transcribe(self, audio_path: str | Path) -> ASRResult: ...
+
+
+class SampleTranscriber(Protocol):
+    """In-memory transcription, for live audio that should never touch disk."""
+
+    model_name: str
+
+    def transcribe_samples(self, samples: np.ndarray) -> ASRResult: ...
 
 
 class WhisperTranscriber:
@@ -43,9 +57,11 @@ class WhisperTranscriber:
         device: str = "cpu",
         compute_type: str = "int8",
         beam_size: int = 5,
+        vad_filter: bool = True,
     ) -> None:
         self.model_name = model_name
         self.beam_size = beam_size
+        self.vad_filter = vad_filter
         self._device = device
         self._compute_type = compute_type
         self._model = None
@@ -54,8 +70,23 @@ class WhisperTranscriber:
         path = Path(audio_path)
         if not path.is_file():
             raise FileNotFoundError(f"No audio file at {path}")
+        logger.debug("Transcribing %s", path.name)
+        return self._run(str(path))
 
-        segments, _info = self._ensure_model().transcribe(str(path), beam_size=self.beam_size)
+    def transcribe_samples(self, samples: np.ndarray) -> ASRResult:
+        """Transcribe in-memory mono float32 audio at 16 kHz. Used by live transcription, so
+        streamed audio is never written to disk (§14)."""
+        audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+        if audio.size == 0:
+            return ASRResult(text="", segments=[], model_name=self.model_name)
+        return self._run(audio)
+
+    def _run(self, audio) -> ASRResult:
+        # The voice-activity filter drops non-speech audio first. Without it Whisper hallucinates
+        # on silence (classically transcribing it as "You"), which would then be searched.
+        segments, _info = self._ensure_model().transcribe(
+            audio, beam_size=self.beam_size, vad_filter=self.vad_filter
+        )
 
         collected: list[dict] = []
         parts: list[str] = []
@@ -73,7 +104,7 @@ class WhisperTranscriber:
             )
 
         # Transcript text is query content: never logged above DEBUG (§14).
-        logger.debug("Transcribed %s into %d segment(s)", path.name, len(collected))
+        logger.debug("Transcription produced %d segment(s)", len(collected))
         return ASRResult(
             text=_normalize_whitespace("".join(parts)),
             segments=collected,

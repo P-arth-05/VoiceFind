@@ -11,21 +11,32 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
 
-from voicefind.api import routes_index, routes_query
+from voicefind.api import routes_index, routes_live, routes_query
 from voicefind.api.state import AppState, build_state
 from voicefind.common.config import AppConfig, load_config
 from voicefind.common.logging import configure_logging
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
+FRONTEND_MOUNT = "/app"
+# The React build output (`npm run build` in frontend/). Absent until built — the API and the
+# Streamlit fallback work either way.
+DEFAULT_FRONTEND_DIR = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 
 logger = logging.getLogger(__name__)
 
 
-def create_app(state: AppState | None = None, config: AppConfig | None = None) -> FastAPI:
+def create_app(
+    state: AppState | None = None,
+    config: AppConfig | None = None,
+    frontend_dir: Path | None = DEFAULT_FRONTEND_DIR,
+) -> FastAPI:
     """Build the app. Passing `state` lets tests (and BM25-only deployments) supply a fully
     offline configuration with no models loaded."""
     if state is None:
@@ -48,10 +59,25 @@ def create_app(state: AppState | None = None, config: AppConfig | None = None) -
     app.state.voicefind = state
     app.include_router(routes_index.router, tags=["index"])
     app.include_router(routes_query.router, tags=["query"])
+    app.include_router(routes_live.router, tags=["live"])
 
     @app.get("/health")
     def health() -> dict:
         return {"status": "ok"}
+
+    frontend_built = frontend_dir is not None and (frontend_dir / "index.html").is_file()
+    if frontend_built:
+        app.mount(FRONTEND_MOUNT, StaticFiles(directory=frontend_dir, html=True), name="frontend")
+
+    @app.get("/", include_in_schema=False)
+    def root():
+        if frontend_built:
+            return RedirectResponse(url=f"{FRONTEND_MOUNT}/")
+        return {
+            "status": "ok",
+            "frontend": "not built — run `npm install && npm run build` in frontend/, "
+            "or use the Streamlit fallback: streamlit run src/voicefind/ui/streamlit_app.py",
+        }
 
     return app
 

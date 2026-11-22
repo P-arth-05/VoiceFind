@@ -54,12 +54,23 @@ class RetrievalConfig:
 
 
 @dataclass
+class AsrConfig:
+    # The final transcript — the one searched and evaluated — always comes from `model`.
+    model: str = "small.en"
+    # Live partial captions only; a faster model so words appear while the user speaks.
+    preview_model: str = "tiny.en"
+    # Live sessions are capped so an open microphone cannot buffer audio indefinitely.
+    max_live_seconds: int = 60
+
+
+@dataclass
 class RagConfig:
     """Answer generation. Local-only by design: there is no cloud backend (§14)."""
 
     backend: str = "none"  # none | llama_cpp
     model_path: str | None = None  # local GGUF file; never downloaded automatically
     max_passages: int = 5
+    assistant_name: str = "Jarvis"
 
 
 @dataclass
@@ -76,6 +87,7 @@ class AppConfig:
     ingestion: IngestionConfig = field(default_factory=IngestionConfig)
     chunking: ChunkingConfig = field(default_factory=ChunkingConfig)
     retrieval: RetrievalConfig = field(default_factory=RetrievalConfig)
+    asr: AsrConfig = field(default_factory=AsrConfig)
     rag: RagConfig = field(default_factory=RagConfig)
     tts: TtsConfig = field(default_factory=TtsConfig)
 
@@ -96,6 +108,7 @@ def load_config(path: str | Path = DEFAULT_CONFIG_PATH) -> AppConfig:
         ingestion=_build(IngestionConfig, raw.get("ingestion", {})),
         chunking=_build(ChunkingConfig, raw.get("chunking", {})),
         retrieval=_build(RetrievalConfig, raw.get("retrieval", {})),
+        asr=_build(AsrConfig, raw.get("asr", {})),
         rag=_build(RagConfig, raw.get("rag", {})),
         tts=_build(TtsConfig, raw.get("tts", {})),
     )

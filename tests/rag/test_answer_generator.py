@@ -102,6 +102,103 @@ def test_prompt_contains_only_the_supplied_passages():
     assert "what causes deadlock" in user
 
 
+def test_cited_answer_is_grounded():
+    answer = GroundedAnswerGenerator(EchoBackend("Circular wait is required [2].")).generate("q", PASSAGES)
+
+    assert answer.grounded is True
+
+
+def test_uncited_answer_is_flagged_ungrounded():
+    """Regression: the real 1.5B model answered from its own knowledge with no citations when
+    retrieval found nothing relevant. That must not pass as an answer from the documents."""
+    reply = "The four conditions for deadlock are mutual exclusion, hold and wait, no preemption."
+    answer = GroundedAnswerGenerator(EchoBackend(reply)).generate("q", PASSAGES)
+
+    assert answer.grounded is False
+    assert answer.text == reply
+
+
+def test_citation_to_a_passage_that_was_not_given_is_not_grounding():
+    answer = GroundedAnswerGenerator(EchoBackend("Something [7].")).generate("q", PASSAGES)
+
+    assert answer.grounded is False
+
+
+def test_refusal_counts_as_grounded():
+    answer = GroundedAnswerGenerator(EchoBackend(NO_ANSWER)).generate("q", PASSAGES)
+
+    assert answer.is_refusal and answer.grounded
+
+
+def test_list_numbering_that_looks_like_citations_is_not_grounding():
+    """Regression from the real 1.5B model: asked about deadlock over unrelated passages, it
+    replied with a general-knowledge list numbered "[1] ... [2] ..." — in-range markers, but
+    vocabulary the passages don't contain."""
+    unrelated = [
+        chunk("c1", "White-box testing derives test cases from the program's control structure."),
+        chunk("c2", "Condition testing exercises the logical conditions in a program module."),
+        chunk("c3", "Plants adapt to drought with deep roots and thick waxy leaves."),
+    ]
+    reply = (
+        "The four conditions for deadlock are: [1] Mutual exclusion: resources are held by one "
+        "process. [2] Hold and wait: a process holds a resource while waiting. [3] No preemption: "
+        "a resource cannot be forcibly released."
+    )
+
+    answer = GroundedAnswerGenerator(EchoBackend(reply)).generate("deadlock conditions", unrelated)
+
+    assert answer.grounded is False
+
+
+def test_lexical_support_measures_vocabulary_overlap():
+    from voicefind.rag.answer_generator import lexical_support
+
+    passages = ["Attention computes weights over keys and values using scaled dot products."]
+
+    assert lexical_support("Attention computes weights over keys [1].", passages) == 1.0
+    assert lexical_support("Deadlock requires mutual exclusion and preemption.", passages) == 0.0
+
+
+def test_prompt_restates_the_citation_rule_last():
+    """Small models follow the final instruction most reliably (measured ~3x faster, cites)."""
+    prompt = build_prompt("what is attention", PASSAGES, 1200)
+
+    assert prompt.rstrip().endswith(f'"{NO_ANSWER}"')
+    assert "like [1] or [2]" in prompt
+
+
+def test_cited_indexes_parses_single_and_grouped_markers():
+    from voicefind.rag.answer_generator import cited_indexes
+
+    assert cited_indexes("a [1] b [2, 3] c [10]") == {1, 2, 3, 10}
+    assert cited_indexes("no markers, and [x] is not one") == set()
+
+
+def test_assistant_name_sets_the_persona():
+    backend = EchoBackend()
+    GroundedAnswerGenerator(backend, assistant_name="Jarvis").generate("q", PASSAGES)
+
+    system = backend.calls[0][0]
+    assert system.startswith("You are Jarvis")
+
+
+def test_persona_never_drops_the_grounding_rules():
+    """A name changes the introduction only; every grounding rule must survive verbatim."""
+    from voicefind.rag.answer_generator import system_prompt_for
+
+    assert SYSTEM_PROMPT in system_prompt_for("Jarvis")
+    assert system_prompt_for(None) == SYSTEM_PROMPT
+    assert system_prompt_for("") == SYSTEM_PROMPT
+
+
+def test_build_passes_assistant_name(tmp_path: Path):
+    generator = build_answer_generator(
+        "llama_cpp", str(tmp_path / "m.gguf"), assistant_name="Jarvis"
+    )
+
+    assert generator.system_prompt.startswith("You are Jarvis")
+
+
 def test_prompt_instructs_refusal_when_unsupported():
     assert NO_ANSWER in SYSTEM_PROMPT
     assert "only the numbered excerpts" in SYSTEM_PROMPT
@@ -151,6 +248,36 @@ def test_model_refusal_is_detected():
     answer = GroundedAnswerGenerator(EchoBackend(reply=NO_ANSWER)).generate("q", PASSAGES)
 
     assert answer.is_refusal
+
+
+def test_llama_backend_never_runs_two_generations_at_once(tmp_path: Path):
+    """Regression: overlapping generations on one llama.cpp model crashed the API process."""
+    import threading
+    import time
+
+    state = {"active": 0, "max_active": 0}
+    guard = threading.Lock()
+
+    class FakeLlama:
+        def create_chat_completion(self, **kwargs):
+            with guard:
+                state["active"] += 1
+                state["max_active"] = max(state["max_active"], state["active"])
+            time.sleep(0.05)
+            with guard:
+                state["active"] -= 1
+            return {"choices": [{"message": {"content": "ok [1]"}}]}
+
+    backend = LlamaCppBackend(tmp_path / "m.gguf")
+    backend._llama = FakeLlama()
+
+    workers = [threading.Thread(target=backend.complete, args=("s", "u", 10)) for _ in range(6)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+
+    assert state["max_active"] == 1
 
 
 def test_llama_backend_names_itself_after_the_model_file(tmp_path: Path):

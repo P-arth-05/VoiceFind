@@ -17,3 +17,18 @@ eval/dataset/corpus_manifest.json
 eval/dataset/queries.jsonl
 eval/dataset/qrels.tsv
 eval/dataset/audio/
+
+# LLM-generated synthetic queries over the personal corpus: they name personal documents and
+# people, so everything here stays local except the README describing what the set is.
+eval/synthetic/*
+!eval/synthetic/README.md
+
+# Evaluation run output (rankings, per-query metrics, corpus paths) is never committed.
+results/
+
+# Personal run config (document paths) stays local.
+configs/local.yaml
+
+# React frontend: dependencies and build output are reproducible from package.json
+frontend/node_modules/
+frontend/dist/

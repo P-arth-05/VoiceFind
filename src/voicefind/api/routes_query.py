@@ -16,6 +16,8 @@ from fastapi import APIRouter, HTTPException, Request, UploadFile, File
 from fastapi.responses import Response
 
 from voicefind.api.schemas import (
+    AnswerRequest,
+    AnswerResponse,
     PassageOut,
     SearchHit,
     SearchRequest,
@@ -114,7 +116,9 @@ def search(request: Request, payload: SearchRequest) -> SearchResponse:
         answer = state.answer_generator.generate(
             payload.query, [result.supporting_passage for result in results]
         )
-        if answer.text:
+        # An uncited answer may not come from the user's files at all, and the simple fallback
+        # UI has no way to caveat it, so it is withheld there.
+        if answer.text and answer.grounded:
             answer_text = answer.text
             citations = answer.citations
             answer_model = answer.model_name
@@ -126,6 +130,33 @@ def search(request: Request, payload: SearchRequest) -> SearchResponse:
         answer=answer_text,
         answer_citations=citations,
         answer_model=answer_model,
+    )
+
+
+@router.post("/answer", response_model=AnswerResponse)
+def answer(request: Request, payload: AnswerRequest) -> AnswerResponse:
+    """Grounded answer over specific passages, in the order given (§12)."""
+    state = _state(request)
+    if not state.capabilities.answer_generation:
+        raise HTTPException(
+            status_code=503,
+            detail="Answer generation is unavailable: no local language model is configured",
+        )
+
+    passages = state.store.get_chunks(payload.chunk_ids)
+    if not passages:
+        raise HTTPException(status_code=404, detail="None of the given passages exist in the index")
+
+    result = state.answer_generator.generate(payload.query, passages)
+    if not result.text:
+        # Generation failed; the search results the client already shows stand on their own (§1).
+        return AnswerResponse(answer=None, model=result.model_name)
+    return AnswerResponse(
+        answer=result.text,
+        citations=result.citations,
+        model=result.model_name,
+        refused=result.is_refusal,
+        grounded=result.grounded,
     )
 
 

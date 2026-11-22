@@ -28,6 +28,43 @@ def test_constructing_a_transcriber_loads_no_model():
     assert transcriber._model is None
 
 
+def test_voice_activity_filter_is_on_by_default():
+    """Without it Whisper transcribes silence as "You" (observed), which would then be searched."""
+    calls = {}
+
+    class FakeModel:
+        def transcribe(self, audio, **kwargs):
+            calls.update(kwargs)
+            return iter([]), None
+
+    transcriber = WhisperTranscriber()
+    transcriber._model = FakeModel()
+    import numpy as np
+
+    result = transcriber.transcribe_samples(np.zeros(16000, dtype=np.float32))
+
+    assert calls["vad_filter"] is True
+    assert result.text == ""
+
+
+def test_transcribe_samples_skips_empty_audio():
+    import numpy as np
+
+    transcriber = WhisperTranscriber()
+
+    assert transcriber.transcribe_samples(np.zeros(0, dtype=np.float32)).text == ""
+    assert transcriber._model is None  # no model load for nothing
+
+
+@requires_model
+def test_real_whisper_returns_nothing_for_silence():
+    import numpy as np
+
+    result = WhisperTranscriber(model_name="tiny.en").transcribe_samples(np.zeros(48000, dtype=np.float32))
+
+    assert result.text == ""
+
+
 def test_scripted_transcriber_satisfies_the_protocol(transcriber, tmp_path: Path):
     audio = tmp_path / "a.wav"
     audio.write_bytes(b"not really audio")

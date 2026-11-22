@@ -155,9 +155,10 @@ voicefind/
 │   ├── api/
 │   │   ├── main.py
 │   │   ├── routes_index.py
-│   │   └── routes_query.py    # search endpoint works with rag/tts backend = none
+│   │   ├── routes_query.py    # search endpoint works with rag/tts backend = none; /answer, /speak
+│   │   └── routes_live.py     # M18: /ws/transcribe live transcription (audio memory-only)
 │   ├── ui/
-│   │   └── streamlit_app.py
+│   │   └── streamlit_app.py   # M15: kept as the fallback interface
 │   └── common/
 │       ├── types.py           # Document, Chunk, RetrievalResult, etc.
 │       ├── config.py
@@ -172,6 +173,9 @@ voicefind/
 │   ├── run_ablation.py
 │   ├── metrics.py              # wraps ranx + bootstrap CI
 │   └── report.py
+├── frontend/                   # M18: "Jarvis" React + TypeScript + Vite app; built to dist/, served by the API at /app
+│   ├── public/pcm-worklet.js   # mic capture: downsample to 16 kHz int16 PCM in an AudioWorklet
+│   └── src/                    # App, components (orb, waveform, cards, answer, settings), api client, tests
 ├── tests/
 │   └── (mirrors src/voicefind/ layout, one test module per component)
 ├── data/                       # gitignored; derived only, never originals
@@ -441,6 +445,10 @@ This section exists because retrieval naturally produces chunk-level rankings, b
 - Both default to no-op implementations (`NullAnswerGenerator`, `NullTTS`) so the retrieval pipeline runs standalone from day one (§4's module boundary rule, enforced end-to-end).
 - Backend selection is config-driven (e.g. `rag.backend: "none" | "local_llamacpp" | "cloud_api"`), defaulting to `"none"`. The interfaces are deliberately backend-agnostic so a local llama.cpp/Ollama-served model (or a local TTS engine) can satisfy them later without interface changes.
 - Switching to a cloud backend for either is an explicit, named config value — never a silent fallback when a local backend is unavailable (§14).
+- **Model in use (verified):** Qwen2.5-1.5B-Instruct, Q4_K_M GGUF (~1.1 GB), run locally through llama-cpp-python with temperature 0. Measured on CPU: roughly 8–40 s per answer at `max_passages: 3`, plus queueing when requests overlap.
+- **Grounding check (added after real testing):** the 1.5B model sometimes ignores the excerpts and answers from its training data. It may cite nothing, or emit list numbering such as `[1] … [2] …` that looks like citations. An answer therefore counts as *grounded* only if it (a) cites at least one supplied passage **and** (b) at least 35% of its content words occur in the passages. Measured on this corpus: grounded answers 68–71%, a general-knowledge answer 5%. Ungrounded answers are flagged (`grounded: false`). The React UI holds them behind a warning and never speaks them; `/search`, which the Streamlit fallback uses, withholds them entirely. This is a heuristic safeguard, not a guarantee of correctness.
+- **Prompt:** the citation and length rules are restated at the end of the user message, where small models follow them most reliably. Answers are capped at 200 tokens. Measured: about 3× faster, with far more consistent citing.
+- **Concurrency:** llama.cpp is not thread-safe, and overlapping generations crashed the API process (a native `GGML_ASSERT`). Generations are serialized with a lock. A superseded request cannot be interrupted and still finishes in the background.
 
 ## 13. Development Milestones (dependency order)
 
@@ -462,6 +470,7 @@ This section exists because retrieval naturally produces chunk-level rankings, b
 16. **M15** — Streamlit UI (depends on M12's API contracts).
 17. **M16** — Full 50–100 query dataset via the paired collection protocol (§15), plus blind pooled qrels (qrel authoring can start in parallel as early as M8).
 18. **M17** — Polish, docs, packaging.
+19. **M18** — "Jarvis" React frontend (added after M17 at the user's request). React + TypeScript + Vite app served by the API at `/app`, with live transcription: the browser streams 16 kHz PCM over `/ws/transcribe`, a fast preview model (`asr.preview_model`, default `tiny.en`) returns partial captions while the user speaks, and the configured ASR model (`asr.model`, `small.en`) produces the final transcript that is searched. Partial captions are UI feedback only and never enter retrieval or evaluation (§9, §10). Live audio is held in memory only, capped by `asr.max_live_seconds`, and never written to disk (§14). The Streamlit UI (M15) is retained unchanged as the fallback, and the API works whether or not the React build exists.
 
 ## 14. Privacy, Security, and Local-File Access
 
@@ -501,6 +510,7 @@ This section exists because retrieval naturally produces chunk-level rankings, b
 | Cross-encoder | `cross-encoder/ms-marco-MiniLM-L-6-v2` | Standard, well-benchmarked zero-shot reranker, cheap enough to run on CPU over top-50 candidates. |
 | FAISS index | `IndexFlatIP` (exact, normalized vectors = cosine) | Corpus is small enough that exact search is feasible; removes ANN approximation as a confound in the research comparisons. Revisit only if corpus reaches ~100k+ chunks. |
 | Whisper model | `faster-whisper` `small` (English: `small.en`) | `base` is faster but higher-error; since ASR-error impact is itself a research question, `small` gives a more realistic, still CPU-feasible error profile. |
+| Whisper VAD filter | on (`vad_filter=True`) | Without it, Whisper transcribes silence as "You" (observed), which would then be searched. The filter strips non-speech before decoding. This is part of the ASR configuration the evaluation measures, so it must be recorded with results and held constant across runs. |
 | Chunk size | ~300 tokens, ~15–20% overlap, boundary-aware | Smaller chunks sharpen retrieval precision/reranking but fragment RAG context and inflate index size; larger chunks preserve context but dilute term/embedding signal. Expose as config. |
 | RRF constant | `k = 60` | Standard value from the original RRF paper (Cormack et al.); exposed as config, not hardcoded. |
 | Fusion pool size | top 50–100 per retriever → fuse → rerank top 20 → aggregate → display top 10 | Balances recall against reranker cost. |
@@ -519,6 +529,8 @@ Eval:       ranx, pandas, pytest
 Metadata:   sqlite3 (stdlib)
 Config:     pyyaml   # added during M0 for YAML-based config loading (§3); not in the
                       # original stack list, but required by the chosen configs/*.yaml format
+Frontend:   Node.js 20.19+, react, react-dom, framer-motion; dev: vite, typescript, vitest,
+            @testing-library/react, jsdom   # M18; Streamlit remains for the fallback UI
 ```
 
 `RAG answer generation` uses `llama-cpp-python` (install from the prebuilt wheel index on Windows; the sdist exceeds the 260-char path limit). `TTS` uses Windows SAPI through PowerShell and needs no package.
@@ -531,7 +543,7 @@ The list above is the full planned stack. `pyproject.toml` **declares and instal
 
 These are the decisions genuinely left open after this revision — everything previously open about document identity, chunk-to-document scoring, index-update semantics, and judgment granularity has been resolved above.
 
-1. **Which GGUF model to use** — the backend is decided (local `llama-cpp-python`, M13) and no cloud option exists. Which quantized model file to point `rag.model_path` at is still open, and no model ships with the project; local generation is therefore unverified until one is supplied.
+1. ~~Which GGUF model to use~~ — **resolved**: Qwen2.5-1.5B-Instruct Q4_K_M, verified end to end (§12). It is downloaded locally and not shipped with the repo. A larger model would answer better and cite more reliably, but more slowly.
 2. ~~Specific local TTS engine~~ — **resolved**: Windows SAPI (M14), offline and dependency-free. Non-Windows speech output remains unimplemented.
 3. ~~Annotation tool for the human judge~~ — **resolved**: `eval/annotate.py` provides blind, append-only, resumable pooled judging, with the operational steps in `eval/collection_protocol.md` (M16).
 4. **Phrasing-variation policy for spoken collection** — §15 recommends read-aloud-verbatim as primary with paraphrase as an explicitly separate secondary set; the exact proportion/use of the paraphrase set in final reporting isn't decided.
