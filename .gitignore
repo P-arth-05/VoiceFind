@@ -32,3 +32,18 @@ configs/local.yaml
 # React frontend: dependencies and build output are reproducible from package.json
 frontend/node_modules/
 frontend/dist/
+
+# LaTeX build outputs (report/)
+report/*.aux
+report/*.log
+report/*.out
+report/*.toc
+report/*.fls
+report/*.fdb_latexmk
+report/*.synctex.gz
+report/*.bbl
+report/*.blg
+report/main.pdf
+
+# The author's raw query list (contains personal names)
+/Untitled-1.txt

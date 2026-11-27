@@ -1,0 +1,738 @@
+% VoiceFind project report.
+% Every number in Section 6 comes from report/generated/ (written by `python -m eval.figures`);
+% never type a result by hand. Red [TODO] markers flag what still needs real data or your input.
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage[round]{natbib}
+\usepackage[hidelinks]{hyperref}
+\usepackage{enumitem}
+\setlist{nosep,leftmargin=*}
+
+\newcommand{\todo}[1]{\textcolor{red}{\textbf{[TODO: #1]}}}
+\newcommand{\sys}{\textsc{VoiceFind}}
+
+% Measured values (regenerate with eval/figures.py, never edit). The pilot and the final
+% experiment have separate macro sets (\Pilot... and \Run...), so neither overwrites the other.
+\input{generated-pilot/macros.tex}
+% Typed-vs-spoken ranking stability (eval/stability.py on the pooling run).
+\input{generated-stability/stability_macros.tex}
+
+\title{\sys: Measuring the Robustness of Hybrid Retrieval to Speech Recognition Errors in
+Voice-Driven Personal Document Search}
+\author{Parth Agarwal (2310110546) \\
+Ayush Tiwari (2310110661) \\
+Ashwin Gundale (2310110440) \\
+Krishna Garg (2310110692) \\
+Information Retrieval \\
+Shiv Nadar University}
+\date{22 November 2026}
+
+\begin{document}
+\maketitle
+
+% =========================================================================
+\begin{abstract}
+People increasingly expect to find information by speaking, yet personal files are still
+searched by typing exact filenames. We present \sys, a local-first system that lets a user
+find their own documents (PDF, DOCX, PPTX and TXT) with natural-language voice queries such as
+``find my OS notes on deadlocks'', matching on document \emph{content} rather than filenames.
+\sys\ transcribes speech with Whisper and retrieves passages with four retrieval conditions:
+lexical BM25, dense embeddings with FAISS, hybrid Reciprocal Rank Fusion (RRF), and hybrid RRF
+followed by cross-encoder reranking. An optional local language model writes a short answer
+that must cite the retrieved passages. Beyond the system, our main contribution is a paired
+evaluation design for asking how much speech-recognition errors change each retrieval
+strategy: each of 59 query intents is issued both typed and spoken (spoken versions synthesised
+with text-to-speech) over a 1{,}178-document corpus, and all eight condition--source
+combinations are run. Whisper transcribed 54 of the 59 queries exactly (WER 1.6\%); its few
+errors split compound words. When the spoken query replaced the typed one, BM25's top result
+survived in only \StabBmErrTopOne\ of the affected queries, while dense retrieval kept its top
+result in all of them; the neural models also reacted to mere capitalisation and punctuation
+differences that BM25 ignores. A pilot with \PilotRunQueries\ typed queries found hybrid
+retrieval with cross-encoder reranking the most effective condition (nDCG@10
+\PilotTypedRerankNdcg\ versus \PilotTypedBmNdcg\ for BM25).
+\end{abstract}
+
+% =========================================================================
+\section{Introduction}
+
+\paragraph{Background.}
+A typical student or professional accumulates hundreds of lecture slides, notes, reports and
+papers spread over many folders. Operating-system search relies largely on filenames and exact keyword
+matching rather than on the meaning of a request. Many real files, however, carry uninformative names
+such as \texttt{doc123456.pdf}, \texttt{final.pdf} or \texttt{notes (2).docx}, so the user must
+remember \emph{where} a file is rather than \emph{what} it says. Modern information retrieval
+(IR) offers better tools: probabilistic lexical ranking \citep{robertson2009}, dense semantic
+retrieval with neural sentence encoders \citep{reimers2019,karpukhin2020}, rank fusion
+\citep{cormack2009} and neural reranking \citep{nogueira2019}. In parallel, speech recognition
+has become accurate enough to use as an everyday input channel \citep{radford2023}.
+
+\paragraph{Importance and motivation.}
+Speaking a request (``the slides where we covered attention'') is faster and more natural than
+recalling a path, and it is often the only practical input on a phone, while cooking, or for
+users with motor or visual impairments. Spoken queries, however, reach the retriever through
+an automatic speech recognition (ASR) model that makes errors: technical vocabulary is
+mis-heard, word boundaries shift, and course codes or names are replaced by common words.
+How much these errors hurt retrieval, and whether some retrieval strategies are more robust
+than others, is not obvious. Lexical retrieval relies on exact term overlap and may be
+fragile to a single substituted keyword; dense retrieval matches meaning and may tolerate
+paraphrase-like errors; a reranker reads the full query and passage jointly. Prior robustness
+studies examine typed typos \citep{zhuang2021} or synthetic query variations
+\citep{penha2022} on public web benchmarks, and the effect of ASR errors on spoken question answering \citep{lee2018} and on passage
+retrieval for spoken questions \citep{sidiropoulos2022}; they do not answer the question for personal file search, where the documents are a single
+user's heterogeneous files and privacy forbids sending them to cloud services.
+
+\paragraph{Contributions.}
+\begin{enumerate}
+  \item \textbf{A working, local-first voice search system.} \sys\ indexes a user's PDF, DOCX,
+        PPTX and TXT files, transcribes spoken queries with Whisper, retrieves by content with
+        four interchangeable retrieval conditions, and optionally produces a cited answer with
+        a small local language model. No document text leaves the machine.
+  \item \textbf{A paired typed-versus-spoken evaluation design.} Each information need
+        (\emph{intent}) is issued once typed and once spoken; both variants are scored against
+        the same document-level relevance judgments, so the difference between them reflects
+        speaking and transcription rather than a different relevance standard, and a reference
+        transcript of exactly what was spoken separates transcription errors (measured by WER)
+        from differences in phrasing.
+  \item \textbf{A controlled comparison of four retrieval strategies under ASR noise}: the
+        same queries typed and spoken through all four conditions, with a per-query analysis
+        that traces each change in ranking to the transcription error that caused it.
+  \item \textbf{A reproducible evaluation harness.} Every run records the code commit, model
+        names, chunking and fusion parameters and a SHA-256 manifest of the frozen corpus; all
+        tables and figures in this report are generated from saved runs.
+\end{enumerate}
+
+\paragraph{Organisation.}
+Section~\ref{sec:related} reviews related work, Section~\ref{sec:objective} states the
+objectives, Section~\ref{sec:model} presents the proposed system, Section~\ref{sec:method}
+details the algorithms and formulas, Section~\ref{sec:results} reports the experiments, and
+Section~\ref{sec:conclusion} concludes with limitations.
+
+% =========================================================================
+\section{Literature Review}
+\label{sec:related}
+
+\paragraph{Lexical retrieval.}
+\citet{robertson2009} describe the probabilistic relevance framework from which BM25 is
+derived. BM25 scores a document by the inverse document frequency of each query term,
+saturated by term frequency and normalised by document length. It remains a strong baseline,
+particularly when queries and documents share exact vocabulary such as course codes.
+
+\paragraph{Dense retrieval and sentence embeddings.}
+\citet{reimers2019} introduced Sentence-BERT, a siamese network that maps sentences to
+vectors whose cosine similarity reflects semantic similarity, making embedding-based search
+practical. \citet{karpukhin2020} showed with Dense Passage Retrieval (DPR) that learned dense
+representations can outperform BM25 for open-domain question answering. Our dense retriever
+uses a compact MiniLM sentence encoder \citep{wang2020} with an exact FAISS index
+\citep{johnson2019}.
+
+\paragraph{Fusion and reranking.}
+\citet{cormack2009} proposed Reciprocal Rank Fusion, an unsupervised method that combines
+rankings using only rank positions, and showed that it outperforms more complex fusion and
+learning-to-rank methods. \citet{nogueira2019} demonstrated that a BERT cross-encoder, which
+reads the query and passage together, substantially improves passage ranking on MS~MARCO
+\citep{bajaj2016} when used to rerank a first-stage candidate list.
+
+\paragraph{Robustness and zero-shot evaluation.}
+\citet{thakur2021} introduced BEIR, a heterogeneous zero-shot benchmark, and found that BM25
+is a robust baseline out of domain, that many dense retrievers generalise poorly, and that
+BM25 followed by cross-encoder reranking performed best overall. \citet{zhuang2021} showed that
+typos in queries cause large drops in effectiveness for both dense retrievers and BERT
+rerankers. \citet{penha2022} generated systematic query variations (misspellings, synonyms,
+paraphrases, word order) and found that neural pipelines lose substantial effectiveness under
+such variation.
+
+\paragraph{Speech as the query channel.}
+\citet{radford2023} trained Whisper on 680{,}000 hours of weakly supervised audio, giving
+robust zero-shot transcription that we use as the ASR front end. \citet{crestani2006}
+compared written and spoken queries and found spoken queries to be longer and more natural,
+but not significantly more effective for retrieval. \citet{lee2018} built Spoken SQuAD and
+showed that ASR errors severely degrade machine comprehension of spoken content.
+\citet{sidiropoulos2022} studied the retrieval side: they added synthetic ASR noise to
+passage-ranking and open-domain QA data to test lexical and dense retrievers, and collected
+human-voiced questions showing that natural ASR noise degrades retrieval further than
+synthetic noise.
+
+\paragraph{Personal information retrieval and generation.}
+\citet{dumais2003} built \emph{Stuff I've Seen}, a unified index over a user's previously seen
+email, files and web pages, establishing that re-finding personal information is a distinct
+retrieval task. \citet{lewis2020} introduced retrieval-augmented generation (RAG), conditioning
+a generator on retrieved passages; our optional answer component follows this pattern with a
+local model and an explicit citation check.
+
+\paragraph{Novelty of this work.}
+Table~\ref{tab:related} summarises the gap. None of \sys's components is new in isolation.
+The novelty lies in the \emph{question and its controlled measurement}: we quantify how real
+spoken-query transcription errors affect lexical, dense, hybrid and reranked retrieval in
+\emph{personal document search}, using a paired design in which typed and spoken variants of
+the same intent share one set of relevance judgments, with per-query error attribution
+(which mis-heard word caused which ranking loss). Prior robustness studies of typed noise use
+synthetic perturbations on public web benchmarks \citep{zhuang2021,penha2022}; spoken-content
+studies address comprehension \citep{lee2018}; the closest work, \citet{sidiropoulos2022},
+measures the effect of ASR errors on lexical and dense passage retrieval, but on open-domain
+QA collections rather than personal document collections; and personal search systems
+\citep{dumais2003} predate both neural retrieval and modern ASR.
+
+\begin{table}[t]
+\centering\small
+\caption{Positioning against related work.}
+\label{tab:related}
+\begin{tabularx}{\linewidth}{Xcccc}
+\toprule
+Work & Spoken & Real ASR & Personal files & 4 retrievers \\
+\midrule
+BEIR \citep{thakur2021}                 & --          & --          & --          & partial \\
+Typos for BERT IR \citep{zhuang2021}    & --          & --          & --          & partial \\
+Query variations \citep{penha2022}      & --          & --          & --          & \checkmark \\
+Spoken-QA retrieval \citep{sidiropoulos2022} & \checkmark & partial & --      & partial \\
+Spoken SQuAD \citep{lee2018}            & \checkmark  & \checkmark  & --          & -- \\
+Written vs.\ spoken \citep{crestani2006} & \checkmark & --          & --          & -- \\
+Stuff I've Seen \citep{dumais2003}      & --          & --          & \checkmark  & -- \\
+\textbf{\sys\ (ours)}                   & \checkmark  & \checkmark  & \checkmark  & \checkmark \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% =========================================================================
+\section{Objective}
+\label{sec:objective}
+
+The research question is: \emph{how do Whisper transcription errors in spoken queries affect
+the effectiveness of lexical, dense, hybrid and reranked retrieval for personal document
+search, compared with typed queries for the same information needs?}
+
+Concretely, the objectives are to:
+\begin{enumerate}
+  \item build a local-first system that retrieves a user's documents by content from typed or
+        spoken natural-language queries;
+  \item compare four retrieval conditions (BM25 only, dense only, hybrid RRF, hybrid RRF with
+        cross-encoder reranking) on the same corpus, queries and relevance judgments;
+  \item measure, for each condition, the paired change in nDCG@10, MRR,
+        Recall@$\{1,5,10\}$, Precision@$k$ and F1@$k$ when the typed query is replaced by its
+        Whisper transcript;
+  \item relate per-query retrieval loss to per-query WER and categorise the transcription
+        errors that cause the largest losses;
+  \item ensure that answers produced by the optional generator are grounded in, and cite, the
+        retrieved passages.
+\end{enumerate}
+
+% =========================================================================
+\section{Proposed Model}
+\label{sec:model}
+
+Figure~\ref{fig:architecture} shows the architecture. It has an \emph{offline} indexing path
+and an \emph{online} query path.
+
+\begin{figure}[t]
+\centering
+\resizebox{\linewidth}{!}{\input{figures/architecture.tex}}
+\caption{\sys\ architecture. Solid arrows are the retrieval path evaluated in this report;
+dashed components (answer generation and speech output) are optional and never affect the
+ranking.}
+\label{fig:architecture}
+\end{figure}
+
+\paragraph{Offline indexing.}
+\begin{enumerate}
+  \item \textbf{Ingestion.} The scanner walks the configured folders \emph{read-only} and
+        extracts text and metadata from PDF (PyMuPDF), DOCX (python-docx), PPTX (python-pptx)
+        and TXT files. Each document receives a stable identifier
+        $\mathit{doc\_id}=\mathrm{SHA256}(\text{normalised path})$ and a content hash
+        $\mathrm{SHA256}(\text{bytes})$ used for change detection. Scanned PDFs with fewer than
+        32 extracted characters per page are flagged as needing OCR and skipped.
+  \item \textbf{Chunking.} Text is split into overlapping passages of 220 words with a 40-word
+        overlap, preserving page or slide numbers so that results can point to a location.
+  \item \textbf{Indexing.} Each chunk is added to a BM25 index (persisted as plain JSON
+        tokens) and embedded into a FAISS inner-product index; chunk text and metadata live in
+        SQLite. Indexing is incremental: only files whose content hash changed are
+        re-processed.
+\end{enumerate}
+
+\paragraph{Online query path.}
+\begin{enumerate}
+  \item \textbf{Speech recognition.} A spoken query is transcribed by Whisper
+        (\texttt{small.en}, beam size 5, voice-activity filtering); a typed query skips this
+        step. The web interface also shows a live preview transcript from the faster
+        \texttt{tiny.en} model while the user speaks.
+  \item \textbf{Retrieval.} BM25 and the dense retriever each return their top 100 chunks.
+  \item \textbf{Fusion.} RRF merges the two rankings.
+  \item \textbf{Reranking.} A cross-encoder rescores the top 20 fused chunks.
+  \item \textbf{Aggregation.} The chunk ranking is converted into a document ranking; the
+        best chunk of each document is kept as its supporting passage.
+  \item \textbf{Answer (optional).} A local Qwen2.5-1.5B-Instruct model reads the top
+        passages and writes at most three sentences, each citing a passage number; answers
+        failing the grounding check (Section~\ref{sec:grounding}) are withheld.
+\end{enumerate}
+The four evaluated conditions are prefixes of this path: \emph{BM25 only} and \emph{Dense
+only} stop after one retriever, \emph{Hybrid RRF} stops after fusion, and \emph{Hybrid +
+Rerank} runs the full path. All four share the same index, chunking and aggregation, so they
+differ only in the ranking stages.
+
+% =========================================================================
+\section{Methodology}
+\label{sec:method}
+
+Let $q$ be a query (typed text or ASR transcript) and $c$ a chunk.
+
+\subsection{BM25 lexical scoring}
+Text is lower-cased and split into alphanumeric tokens. With $f(t,c)$ the frequency of term
+$t$ in chunk $c$, $|c|$ its length in tokens, $\mathit{avgdl}$ the mean chunk length, $N$ the
+number of chunks and $n(t)$ the number of chunks containing $t$:
+\begin{equation}
+\mathrm{BM25}(q,c)=\sum_{t\in q}\mathrm{IDF}(t)\,
+\frac{f(t,c)\,(k_1+1)}{f(t,c)+k_1\left(1-b+b\,\frac{|c|}{\mathit{avgdl}}\right)},
+\qquad
+\mathrm{IDF}(t)=\ln\frac{N-n(t)+0.5}{n(t)+0.5},
+\end{equation}
+with $k_1=1.5$ and $b=0.75$. Only chunks sharing at least one term with the query are
+returned.
+
+\subsection{Dense retrieval}
+An encoder $E$ (all-MiniLM-L6-v2, 384 dimensions) maps text to an L2-normalised vector, so the
+inner product computed by the exact FAISS \texttt{IndexFlatIP} equals cosine similarity:
+\begin{equation}
+s_{\mathrm{dense}}(q,c)=\frac{E(q)\cdot E(c)}{\lVert E(q)\rVert\,\lVert E(c)\rVert}
+= E(q)^{\top}E(c).
+\end{equation}
+
+\subsection{Reciprocal Rank Fusion}
+Given the BM25 and dense rankings $R=\{R_{\mathrm{bm25}},R_{\mathrm{dense}}\}$ and the rank
+$r_i(c)$ of chunk $c$ in ranking $i$ (chunks absent from a ranking contribute nothing):
+\begin{equation}
+\mathrm{RRF}(c)=\sum_{i\in R}\frac{1}{k+r_i(c)},\qquad k=60.
+\end{equation}
+RRF needs no score normalisation, which matters because BM25 and cosine scores lie on
+incomparable scales.
+
+\subsection{Cross-encoder reranking}
+The cross-encoder (ms-marco-MiniLM-L-6-v2) reads the concatenated pair and outputs a relevance
+logit from its classification token:
+\begin{equation}
+s_{\mathrm{ce}}(q,c)=\mathbf{w}^{\top}\,\mathrm{BERT}\big([\mathrm{CLS}]\;q\;[\mathrm{SEP}]\;c\;[\mathrm{SEP}]\big)_{[\mathrm{CLS}]}+b_0 .
+\end{equation}
+Only the top 20 fused chunks are rescored, since joint encoding is far more expensive than
+the first stage.
+
+\subsection{Chunk-to-document aggregation}
+Relevance is judged per document, so the chunk ranking $c_1,c_2,\dots$ is converted into a
+document ranking by \emph{first occurrence}: walking down the list, a document is appended the
+first time one of its chunks appears. Equivalently, a document's rank is set by its best chunk,
+\begin{equation}
+\mathrm{rank}(d)=\text{order of }\min\{\,j : \mathrm{doc}(c_j)=d\,\},
+\end{equation}
+and that chunk is shown as the supporting passage. Metrics are computed from rank order, not
+raw scores, because each condition's final stage produces scores on a different scale.
+
+\subsection{Grounded answer check}
+\label{sec:grounding}
+Small local models sometimes ignore the passages and answer from memory. An answer $a$ over
+passages $P$ is accepted only if it is the explicit refusal, or if it cites at least one valid
+passage \emph{and} its lexical support is high enough:
+\begin{equation}
+\mathrm{support}(a,P)=\frac{|W(a)\cap\bigcup_{p\in P}W(p)|}{|W(a)|}\geq 0.35,
+\end{equation}
+where $W(\cdot)$ is the set of content words (stop words removed) and citation markers are
+excluded. In our checks, grounded answers scored 0.68--0.71 and ungrounded ones about 0.05.
+
+\subsection{Evaluation metrics}
+For an intent with relevant set $\mathit{Rel}$ and graded relevance $g_i\in\{0,1,2\}$ of the
+document at rank $i$:
+\begin{align}
+\mathrm{DCG@}k&=\sum_{i=1}^{k}\frac{g_i}{\log_2(i+1)},\qquad
+\mathrm{nDCG@}k=\frac{\mathrm{DCG@}k}{\mathrm{IDCG@}k},\\
+\mathrm{MRR}&=\frac{1}{|Q|}\sum_{q\in Q}\frac{1}{\mathrm{rank}_q},\\
+\mathrm{P@}k&=\frac{|\mathit{Rel}\cap\mathrm{top}_k|}{k},\qquad
+\mathrm{R@}k=\frac{|\mathit{Rel}\cap\mathrm{top}_k|}{|\mathit{Rel}|},\qquad
+\mathrm{F1@}k=\frac{2\,\mathrm{P@}k\,\mathrm{R@}k}{\mathrm{P@}k+\mathrm{R@}k},\\
+\mathrm{S@}k&=\mathbf{1}\left[\,|\mathit{Rel}\cap\mathrm{top}_k|>0\,\right],
+\end{align}
+where IDCG is the DCG of the ideal ordering and $\mathrm{rank}_q$ the rank of the first
+relevant document (contributing 0 if none is retrieved). nDCG@10 \citep{jarvelin2002} is the
+primary metric. Classification \emph{accuracy} is not defined for a ranked list because there
+is no fixed set of negatives; we report Success@$k$ (S@$k$), the fraction of queries with a
+relevant document in the top $k$, as its retrieval analogue. S@1 is ``was the first result
+correct?''. Metrics are computed with the \texttt{ranx} library.
+
+\paragraph{Word error rate.}
+With $S$, $D$ and $I$ the substitutions, deletions and insertions in the minimum edit
+alignment between the reference transcript (what was actually said; for synthesised speech,
+the exact text given to the synthesiser) and the Whisper hypothesis, and $N_{\mathrm{ref}}$ the number of reference words:
+\begin{equation}
+\mathrm{WER}=\frac{S+D+I}{N_{\mathrm{ref}}}.
+\end{equation}
+WER is measured against the reference transcript, never against the typed query, so that
+transcription errors are not confused with natural differences in phrasing.
+
+\paragraph{Confidence intervals.}
+With only 59 queries, point estimates alone invite over-claiming. For each condition we
+resample the per-query values $x_1,\dots,x_n$ with replacement $B=10{,}000$ times (fixed seed)
+and report the 2.5th and 97.5th percentiles of the resampled means. For the judged
+typed-versus-spoken comparison, the harness bootstraps the \emph{paired} differences $\delta_j=x^{\mathrm{asr}}_j-x^{\mathrm{typed}}_j$
+over the same intents; a difference is reported as distinguishable from noise only if its
+interval excludes zero.
+
+\subsection{Evaluation protocol}
+\begin{enumerate}
+  \item \textbf{Corpus.} 1{,}178 documents are frozen with a SHA-256 manifest; every run
+        verifies the manifest so that all conditions see byte-identical files.
+  \item \textbf{Queries.} 59 intents, each with a typed query, a synthesised spoken version,
+        a reference transcript and the Whisper transcript (Section~\ref{sec:dataset}).
+        Out-of-scope query categories were removed by a rule fixed before any retrieval run.
+  \item \textbf{Relevance judgments.} The top 10 documents from all four conditions and both
+        sources are pooled, shuffled and shown \emph{without} system labels; each
+        (intent, document) pair receives one grade: 0 (not relevant), 1 (partially relevant)
+        or 2 (relevant, what the query was looking for). Typed and spoken variants of an intent
+        are scored against the same judgments. Intents for which no pooled document is
+        relevant are dropped, since their metrics are undefined.
+  \item \textbf{Runs.} Each of the $4\times2$ combinations is run once with identical
+        configuration, and the code commit, model names and parameters are logged.
+\end{enumerate}
+
+% =========================================================================
+\section{Experimentation and Results}
+\label{sec:results}
+
+\subsection{Dataset}
+\label{sec:dataset}
+% Dataset statistics below were measured from the frozen manifest, eval/dataset/queries.jsonl
+% and the pooling run results/pooling/20261122T150126Z (same corpus and code path as the
+% scored run, which reproduces them deterministically).
+
+\paragraph{Corpus.}
+The corpus has 1{,}178 documents in two parts. The \emph{personal} part is 101 files of one
+author's course and career material (78 PDF, 13 DOCX, 7 PPTX, 3 TXT): lecture slides, notes,
+assignments, project reports and r\'esum\'es. The \emph{public} part is 1{,}077 files from a
+public Kaggle collection of PDFs (reports, articles and manuals across science, technology,
+history, literature and business), included to make retrieval realistically hard: a real drive
+holds many documents unrelated to any one request. Its files carry opaque hash-style names
+(e.g.\ \texttt{08036c5a50a9\ldots.pdf}), so they can only be found by content, which is the
+setting \sys\ is built for. Of the 1{,}178 documents, 1{,}069 were indexed into 33{,}698
+passages; 108 scanned PDFs without a text layer and one password-protected PDF were skipped and
+counted.
+
+\paragraph{Queries.}
+An author wrote 100 natural-language requests in ten categories. Before any retrieval run, the
+categories outside the content-retrieval task were removed by rule: requests by filename
+(20 queries), by date or time (10), by unsupported file type such as spreadsheets, code or
+images (10), and one request to compare two documents. This leaves 59 intents in six
+categories (content-based, semantic and conceptual, academic, professional, contextual, and
+multi-document requests; ten each, nine for the last), with a mean length of 9.3 words
+(range 5--14).
+
+\paragraph{Spoken queries.}
+Because recording every query by hand was not feasible, the spoken versions were synthesised
+with text-to-speech, following the construction of Spoken SQuAD \citep{lee2018}: Windows SAPI
+read each typed query verbatim, alternating two voices (Microsoft David, 30 queries; Microsoft
+Zira, 29), and Whisper \texttt{small.en} transcribed the audio. The reference transcript is the
+exact text given to the synthesiser. Whisper's corpus WER is 1.6\% (9 errors in 551 reference
+words: 5 substitutions and 4 insertions), and 54 of the 59 transcripts are exact. Four of the
+five erroneous transcripts split a compound into two words (\emph{cybersecurity}$\to$\emph{cyber
+security} twice, \emph{cyberattacks}$\to$\emph{cyber attacks}, \emph{webpages}$\to$\emph{web
+pages}), accounting for 8 of the 9 errors; the fifth drops a possessive
+(\emph{professor's}$\to$\emph{professors}). These are small in WER terms but not for lexical
+retrieval: BM25 treats \emph{cybersecurity} and \emph{cyber}, \emph{security} as unrelated
+terms.
+Synthetic speech is cleaner than human speech, so this WER is a lower bound on what a real user
+would see (Section~\ref{sec:conclusion}).
+
+\paragraph{Relevance judgments.}
+Pooling the top 10 documents of all 8 condition--source runs gives 1{,}152 (intent, document)
+pairs to judge, 19.5 per intent on average; 49 of them were retrieved by only one run, which is
+why the pool spans every condition and both sources. Blind judging of this pool is in
+progress, and the resulting quality metrics for the 59 intents (nDCG@10, MRR, Recall,
+Precision, F1 and Success@$k$, typed and spoken) will be presented during the project
+presentation. This report presents how the typed and spoken rankings \emph{differ}
+(Section~\ref{sec:main}) and the quality metrics of the pilot (Section~\ref{sec:pilot}).
+
+\paragraph{Experimental setup.}
+All experiments ran locally on a laptop with an Intel Core i5-1135G7 CPU (4 cores, 8 threads,
+2.4\,GHz) and 16\,GB of RAM, without a GPU, under Python 3.12.10, with
+all-MiniLM-L6-v2, ms-marco-MiniLM-L-6-v2 and Whisper \texttt{small.en} (beam 5, VAD on).
+Retrieval pool 100 chunks per retriever, rerank pool 20, $k_{\mathrm{RRF}}=60$, top 10
+documents reported.
+
+\subsection{Typed versus spoken queries: ranking stability}
+\label{sec:main}
+All four conditions were run on the 59 typed queries and on their 59 Whisper transcripts over
+the full corpus. Table~\ref{tab:stability} measures how far each condition's top-10 ranking
+moves when the spoken query replaces the typed one. This needs no relevance judgments: it shows
+whether the spoken query returns the \emph{same} documents, not whether they are relevant, and a
+changed ranking is not necessarily a worse one.
+
+\input{generated-stability/tables/stability.tex}
+
+\paragraph{Overall stability.}
+Across all \StabQueries\ intents the spoken query usually returns the same results: every
+condition keeps the same first result in \StabBmTopOne\ of intents, and the top-10 lists share
+\StabRerankOverlap--\StabBmOverlap\ of their documents. Hybrid + Rerank moves the most
+(\StabRerankOverlap\ overlap), plausibly because the cross-encoder reorders documents whose
+scores are close.
+
+\paragraph{Errors that change words hurt BM25 most.}
+The \StabErrQueries\ intents whose transcripts contain an error show the clearest difference
+between conditions. BM25 kept its first result in only \StabBmErrTopOne\ of them: it lost the
+top result on all three queries where Whisper split a \emph{cyber-} compound
+(\emph{cybersecurity} twice, \emph{cyberattacks}), because the split produces the separate
+terms \emph{cyber} and \emph{security}, which match different passages from the single term
+\emph{cybersecurity}. Dense retrieval kept its first result on all five
+(\StabDenseErrTopOne), consistent with the encoder placing \emph{cyber security} and
+\emph{cybersecurity} close together. Both hybrid conditions kept the top result on four of five (\StabRrfErrTopOne\ and
+\StabRerankErrTopOne), so fusing BM25 with dense retrieval recovered most of BM25's losses, but
+the reranked lists changed most below the first position, sharing only
+\StabRerankErrOverlap\ of their top 10 with the typed query on these intents (down to 20\% for
+two of the \emph{cyber-} queries).
+
+\paragraph{Formatting changes affect only the neural models.}
+BM25's ranking was identical for all 54 intents with an exact transcript
+(\StabBmIdentical\ identical overall), because its tokeniser lower-cases text and drops
+punctuation. The dense, hybrid and reranked conditions changed their top 10 on seven further
+intents whose transcripts differ \emph{only} in capitalisation or a missing full stop
+(e.g.\ \emph{Search for files that discuss machine learning algorithms.}\ $\to$ \emph{search for
+files that discuss machine learning algorithms}), so they are identical on only
+\StabDenseIdentical\ of intents. Mostly the lower ranks moved, but formatting alone also changed
+the first result on three intents for Dense and two each for the hybrid conditions. Normalising
+case and punctuation before encoding would remove this source of variation.
+
+\subsection{Pilot study (validation run)}
+\label{sec:pilot}
+Before the main experiment we ran a typed-only pilot to validate the pipeline and the
+evaluation harness, on the original personal corpus of \PilotRunDocuments\ documents (before the
+public collection was added). Its \PilotRunQueries\ queries were \emph{written automatically from
+file and folder names} to imitate how a person might ask a friend for a document, and its
+relevance labels were derived from the same names. It is \emph{not} part of the reported
+experiment: its labels are not human judgments, and filename-derived queries are unlike
+content-based requests. Tables~\ref{tab:pilot-primary}--\ref{tab:pilot-ci} and
+Figure~\ref{fig:pilot} report it (run \PilotRunCommit, \PilotRunDate).
+
+\input{generated-pilot/tables/primary.tex}
+\input{generated-pilot/tables/supplementary.tex}
+\input{generated-pilot/tables/ci.tex}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{generated-pilot/figures/primary_metrics.pdf}\\[2mm]
+\includegraphics[width=\linewidth]{generated-pilot/figures/set_metrics.pdf}
+\caption{Pilot run (validation only): retrieval quality per condition. Top: primary metrics with
+95\% bootstrap confidence intervals. Bottom: precision, recall, F1 and Success@1.}
+\label{fig:pilot}
+\end{figure}
+
+In the pilot, nDCG@10 rises monotonically from BM25 (\PilotTypedBmNdcg) to Dense
+(\PilotTypedDenseNdcg), Hybrid RRF (\PilotTypedRrfNdcg) and Hybrid + Rerank
+(\PilotTypedRerankNdcg). The per-condition 95\% intervals are wide (Table~\ref{tab:pilot-ci}):
+adjacent conditions overlap heavily, and even the BM25 and Hybrid + Rerank intervals overlap
+slightly. Per-condition intervals are not a paired test, so with \PilotRunQueries\ pilot queries
+the ordering is indicative only. Precision@10 is low for every condition because 55 of the
+\PilotRunQueries\ pilot intents have only one or two relevant documents, which caps P@10 at
+0.1--0.2; this is why ranking metrics, not precision, are primary. The pilot queries that no
+condition answered were mostly requests identifiable only by filename (``lecture 14'', a company
+name in a r\'esum\'e's filename), which is expected: \sys\ deliberately indexes content, not
+filenames. This finding is why filename requests were excluded from the main query set.
+
+\subsection{Comparison with existing work}
+In the pilot, our ordering agrees with \citet{thakur2021} in one respect and differs in
+another. As in BEIR, where reranking gave the best average results, the reranked pipeline
+(Hybrid + Rerank) was the strongest configuration; unlike BEIR, where many dense retrievers fell
+below BM25 out of domain, our compact dense retriever outperformed BM25, plausibly because
+conversational requests share little exact vocabulary with lecture text. Whether this ordering
+holds on the main query set will be shown with the judged results at the presentation.
+For spoken queries, \citet{zhuang2021} report that query typos substantially degrade dense
+retrievers and BERT rerankers, and \citet{crestani2006} found spoken queries no more effective
+than written ones. The errors we observed are not character-level typos of the kind
+\citet{zhuang2021} study: Whisper produced correctly spelled words but changed word boundaries
+(\emph{cybersecurity}$\to$\emph{cyber security}), which leaves meaning intact for a dense
+encoder but changes the terms BM25 matches. Most relevant to our design, \citet{sidiropoulos2022}
+found that natural ASR noise from human-voiced questions degrades retrieval more than synthetic
+noise does; our spoken queries are synthesised, so our measured degradation should be read as a
+lower bound. In our stability results (Table~\ref{tab:stability}), lexical retrieval was the
+more fragile to transcription errors: BM25 lost its first result on every \emph{cyber-} split,
+while dense retrieval kept it, and
+fusing the two recovered most of BM25's losses. They add a finding the typo literature does not
+cover: the neural models also changed rankings for differences in capitalisation and
+punctuation alone, which BM25's tokeniser ignores. These comparisons are
+qualitative: the corpora, queries and noise types differ, so absolute numbers are not directly
+comparable.
+
+% =========================================================================
+\section{Conclusions and Limitations}
+\label{sec:conclusion}
+
+\paragraph{Conclusions.}
+We built \sys, a local-first system that finds a user's documents from typed or spoken
+natural-language requests by their content, with four interchangeable retrieval strategies, a
+grounded answer generator, and a reproducible evaluation harness for measuring the effect of
+speech recognition errors. On synthesised speech, Whisper \texttt{small.en} transcribed 54 of
+59 queries exactly (corpus WER 1.6\%), and its errors were word-boundary changes rather than
+misrecognised words. Even so, those few errors mattered: BM25 kept its first result on only
+\StabBmErrTopOne\ of the affected queries, while dense
+retrieval kept every one and hybrid fusion recovered most of BM25's losses. For spoken search
+over personal files, this favours hybrid retrieval over a lexical index alone, together with
+case and punctuation normalisation of the transcript. In the pilot, hybrid retrieval with
+cross-encoder reranking was the most effective condition (nDCG@10 \PilotTypedRerankNdcg\ against
+\PilotTypedBmNdcg\ for BM25). The judged retrieval quality on the 59 spoken and typed intents
+will be presented during the project presentation.
+
+\paragraph{Limitations.}
+\begin{itemize}
+  \item \textbf{Synthetic speech.} The spoken queries were produced by text-to-speech with two
+        voices, not recorded by people. Synthetic speech is clean, evenly paced and free of
+        accents, hesitations and background noise, so the measured WER (1.6\%) and any
+        retrieval degradation are lower bounds on what real users would experience
+        \citep{sidiropoulos2022}.
+  \item \textbf{One query author.} All 59 intents were written by one author, after he had
+        already used the system and seen the pilot, so phrasing may unconsciously favour what
+        the system finds.
+  \item \textbf{Partly personal corpus.} 101 of the 1{,}178 documents are one author's files;
+        the other 1{,}077 are a public collection added as realistic distractors, so results may
+        not generalise to other users' collections.
+  \item \textbf{Small query set.} With 59 intents the confidence intervals are wide and
+        small differences between conditions cannot be resolved.
+  \item \textbf{Judged quality results in progress.} Blind judging of the 1{,}152 pooled pairs
+        is under way, and the quality metrics for the 59 intents will be presented at the
+        project presentation. The quality numbers in this report therefore come from the
+        pilot, whose labels were derived from filenames rather than judged by a person.
+  \item \textbf{Ranking change is not quality change.} A spoken query that returns different
+        documents may return equally good or better ones; stability bounds the effect of
+        transcription but does not measure its direction.
+  \item \textbf{Query scope.} Requests by filename, by date and for unsupported file types
+        were excluded, so the results describe content-based retrieval only.
+  \item \textbf{Content only.} Filenames are not indexed, and scanned PDFs without a text
+        layer are skipped because OCR is out of scope; images are not searchable.
+  \item \textbf{Off-the-shelf models.} The encoder and cross-encoder were trained on web
+        search data, not personal course material, and were not fine-tuned.
+  \item \textbf{Heuristic grounding.} The citation and lexical-support check reduces, but
+        cannot eliminate, answers not supported by the documents.
+  \item \textbf{Chunk size in words.} Chunks are sized in words rather than model tokens, so
+        some long chunks are truncated by the 256-token encoder limit.
+\end{itemize}
+
+\paragraph{Future scope.}
+\begin{itemize}
+  \item \textbf{Bilingual search.} Indian users often speak in Hindi or mix Hindi and English
+        (``mere DBMS ke notes dikhao''). Replacing the English-only Whisper model with its
+        multilingual version and the encoder with a multilingual one would let a user ask in
+        Hindi, English or code-mixed Hinglish and still find English documents.
+  \item \textbf{Image search.} Photos of handwritten notes, whiteboard snapshots, screenshots and
+        scanned PDFs are currently invisible. OCR (e.g.\ Tesseract) would make their text
+        searchable, and image embeddings (e.g.\ CLIP) would allow requests such as ``the photo
+        of the network diagram'', as a separate image retriever fused with the text conditions.
+  \item \textbf{Apps.} Extending the assistant from files to the rest of the desktop: opening
+        applications by voice (``open VS Code''), and searching content held inside apps, such
+        as e-mail, chat exports, browser history and note-taking apps, through local connectors
+        that keep the same privacy guarantee.
+  \item \textbf{Completing the judged evaluation}, with human recordings from several speakers
+        to measure the gap between synthetic and natural speech, and a second annotator for
+        inter-annotator agreement.
+  \item \textbf{Filename and date-aware search} for the query categories excluded here, and
+        ASR-quality curves across Whisper model sizes.
+\end{itemize}
+
+% =========================================================================
+\begin{thebibliography}{99}
+\setlength{\itemsep}{2pt}
+\small
+
+\bibitem[Bajaj et~al.(2016)]{bajaj2016}
+Bajaj, P., Campos, D., Craswell, N., Deng, L., Gao, J., Liu, X., Majumder, R., McNamara, A.,
+Mitra, B., Nguyen, T., Rosenberg, M., Song, X., Stoica, A., Tiwary, S. and Wang, T., 2016. MS MARCO: A human generated machine reading
+comprehension dataset. \emph{arXiv preprint arXiv:1611.09268}.
+
+\bibitem[Cormack et~al.(2009)]{cormack2009}
+Cormack, G.V., Clarke, C.L.A. and Buettcher, S., 2009, July. Reciprocal rank fusion outperforms
+Condorcet and individual rank learning methods. In \emph{Proceedings of the 32nd International
+ACM SIGIR Conference on Research and Development in Information Retrieval} (pp. 758--759).
+
+\bibitem[Crestani and Du(2006)]{crestani2006}
+Crestani, F. and Du, H., 2006. Written versus spoken queries: A qualitative and quantitative
+comparative analysis. \emph{Journal of the American Society for Information Science and
+Technology}, 57(7), pp.881--890.
+
+\bibitem[Dumais et~al.(2003)]{dumais2003}
+Dumais, S., Cutrell, E., Cadiz, J.J., Jancke, G., Sarin, R. and Robbins, D.C., 2003, July.
+Stuff I've seen: A system for personal information retrieval and re-use. In \emph{Proceedings
+of the 26th Annual International ACM SIGIR Conference on Research and Development in
+Information Retrieval} (pp. 72--79).
+
+\bibitem[J\"arvelin and Kek\"al\"ainen(2002)]{jarvelin2002}
+J\"arvelin, K. and Kek\"al\"ainen, J., 2002. Cumulated gain-based evaluation of IR
+techniques. \emph{ACM Transactions on Information Systems}, 20(4), pp.422--446.
+
+\bibitem[Johnson et~al.(2019)]{johnson2019}
+Johnson, J., Douze, M. and J\'egou, H., 2019. Billion-scale similarity search with GPUs.
+\emph{IEEE Transactions on Big Data}, 7(3), pp.535--547.
+
+\bibitem[Karpukhin et~al.(2020)]{karpukhin2020}
+Karpukhin, V., O\u{g}uz, B., Min, S., Lewis, P., Wu, L., Edunov, S., Chen, D. and Yih, W.T.,
+2020, November. Dense passage retrieval for open-domain question answering. In
+\emph{Proceedings of the 2020 Conference on Empirical Methods in Natural Language Processing
+(EMNLP)} (pp. 6769--6781).
+
+\bibitem[Lee et~al.(2018)]{lee2018}
+Lee, C.H., Wu, S.L., Liu, C.L. and Lee, H.Y., 2018, September. Spoken SQuAD: A study of
+mitigating the impact of speech recognition errors on listening comprehension. In
+\emph{Proceedings of Interspeech 2018} (pp. 3459--3463).
+
+\bibitem[Lewis et~al.(2020)]{lewis2020}
+Lewis, P., Perez, E., Piktus, A., Petroni, F., Karpukhin, V., Goyal, N., K\"uttler, H.,
+Lewis, M., Yih, W.T., Rockt\"aschel, T., Riedel, S. and Kiela, D., 2020. Retrieval-augmented
+generation for knowledge-intensive NLP tasks. In \emph{Advances in Neural Information
+Processing Systems 33} (pp. 9459--9474).
+
+\bibitem[Nogueira and Cho(2019)]{nogueira2019}
+Nogueira, R. and Cho, K., 2019. Passage re-ranking with BERT. \emph{arXiv preprint
+arXiv:1901.04085}.
+
+\bibitem[Penha et~al.(2022)]{penha2022}
+Penha, G., C\^amara, A. and Hauff, C., 2022, April. Evaluating the robustness of retrieval
+pipelines with query variation generators. In \emph{Advances in Information Retrieval: 44th
+European Conference on IR Research (ECIR 2022)} (pp. 397--412).
+
+\bibitem[Radford et~al.(2023)]{radford2023}
+Radford, A., Kim, J.W., Xu, T., Brockman, G., McLeavey, C. and Sutskever, I., 2023, July.
+Robust speech recognition via large-scale weak supervision. In \emph{Proceedings of the 40th
+International Conference on Machine Learning} (pp. 28492--28518).
+
+\bibitem[Reimers and Gurevych(2019)]{reimers2019}
+Reimers, N. and Gurevych, I., 2019, November. Sentence-BERT: Sentence embeddings using
+Siamese BERT-networks. In \emph{Proceedings of the 2019 Conference on Empirical Methods in
+Natural Language Processing and the 9th International Joint Conference on Natural Language
+Processing (EMNLP-IJCNLP)} (pp. 3982--3992).
+
+\bibitem[Robertson and Zaragoza(2009)]{robertson2009}
+Robertson, S. and Zaragoza, H., 2009. The probabilistic relevance framework: BM25 and beyond.
+\emph{Foundations and Trends in Information Retrieval}, 3(4), pp.333--389.
+
+\bibitem[Sidiropoulos et~al.(2022)]{sidiropoulos2022}
+Sidiropoulos, G., Vakulenko, S. and Kanoulas, E., 2022, October. On the impact of speech
+recognition errors in passage retrieval for spoken question answering. In \emph{Proceedings of
+the 31st ACM International Conference on Information and Knowledge Management (CIKM '22)}
+(pp. 4485--4489).
+
+\bibitem[Thakur et~al.(2021)]{thakur2021}
+Thakur, N., Reimers, N., R\"uckl\'e, A., Srivastava, A. and Gurevych, I., 2021, December.
+BEIR: A heterogeneous benchmark for zero-shot evaluation of information retrieval models. In
+\emph{Proceedings of the Neural Information Processing Systems Track on Datasets and
+Benchmarks 1}.
+
+\bibitem[Wang et~al.(2020)]{wang2020}
+Wang, W., Wei, F., Dong, L., Bao, H., Yang, N. and Zhou, M., 2020. MiniLM: Deep
+self-attention distillation for task-agnostic compression of pre-trained transformers. In
+\emph{Advances in Neural Information Processing Systems 33} (pp. 5776--5788).
+
+\bibitem[Zhuang and Zuccon(2021)]{zhuang2021}
+Zhuang, S. and Zuccon, G., 2021, November. Dealing with typos for BERT-based passage retrieval
+and ranking. In \emph{Proceedings of the 2021 Conference on Empirical Methods in Natural
+Language Processing} (pp. 2836--2842).
+
+\end{thebibliography}
+
+\end{document}

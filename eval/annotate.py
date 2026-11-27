@@ -32,6 +32,7 @@ Grades (ARCHITECTURE.md §8 uses graded relevance):
   0  not relevant
   1  partially relevant / related but not what was asked
   2  relevant - this is what the query was looking for
+  o  open the file to read it (read-only; nothing is changed)
   s  skip for now (leave unjudged)
   q  save and quit
 """
@@ -64,9 +65,30 @@ def describe_document(store: ChunkStore | None, doc_id: str) -> str:
     if document is None:
         return f"document {doc_id} (not in the store — index may be stale)"
 
-    chunks = [chunk for chunk in store.iter_chunks() if chunk.doc_id == doc_id]
+    chunks = store.chunks_for_document(doc_id)
     sample = chunks[0].text[:600] if chunks else "(no extracted text)"
-    return f"{Path(document.path).name}\n  {document.path}\n\n{sample}"
+    pages = f", {document.page_count} pages" if document.page_count else ""
+    return f"{Path(document.path).name} ({document.filetype}{pages})\n  {document.path}\n\n{sample}"
+
+
+def open_document(store: ChunkStore | None, doc_id: str) -> None:
+    """Open the file in its default viewer. Viewing only: nothing in the corpus is written."""
+    document = store.get_document(doc_id) if store is not None else None
+    if document is None:
+        print("(cannot open: pass --store so the tool knows where the file is)")
+        return
+    try:
+        if sys.platform == "win32":
+            import os
+
+            os.startfile(document.path)  # noqa: S606 - a local file the user chose to index
+        else:
+            import subprocess
+
+            opener = "open" if sys.platform == "darwin" else "xdg-open"
+            subprocess.run([opener, document.path], check=False)
+    except OSError as error:
+        print(f"(could not open {document.path}: {error})")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -117,6 +139,9 @@ def main(argv: list[str] | None = None) -> int:
             print()
 
             grade = _prompt_grade()
+            while grade == "open":
+                open_document(store, entry.doc_id)
+                grade = _prompt_grade()
             if grade == "quit":
                 print("Saved. Re-run to continue.")
                 return 0
@@ -135,16 +160,18 @@ def main(argv: list[str] | None = None) -> int:
 def _prompt_grade() -> int | str:
     while True:
         try:
-            answer = input("grade [0/1/2/s/q]: ").strip().lower()
+            answer = input("grade [0/1/2/o/s/q]: ").strip().lower()
         except EOFError:
             return "quit"
         if answer in ("0", "1", "2"):
             return int(answer)
+        if answer == "o":
+            return "open"
         if answer == "s":
             return "skip"
         if answer == "q":
             return "quit"
-        print("Enter 0, 1, 2, s (skip) or q (quit).")
+        print("Enter 0, 1, 2, o (open), s (skip) or q (quit).")
 
 
 if __name__ == "__main__":

@@ -151,3 +151,35 @@ def test_recall_at_k_respects_cutoffs():
     assert scores["recall@1"] == pytest.approx(0.5)
     assert scores["recall@5"] == pytest.approx(0.5)
     assert scores["recall@10"] == pytest.approx(1.0)
+
+
+def test_supplementary_metrics_extend_but_do_not_replace_the_primary_set():
+    from eval.metrics import REPORTED_METRICS, SUPPLEMENTARY_METRICS
+
+    assert REPORTED_METRICS[: len(METRICS)] == METRICS
+    assert not set(SUPPLEMENTARY_METRICS) & set(METRICS)
+
+
+def test_supplementary_metrics_match_hand_computed_values():
+    """Relevant {a, b}; ranking a, x, y, b, z: two relevant docs within the top 5."""
+    from eval.metrics import SUPPLEMENTARY_METRICS
+
+    run = {"q": ranking_to_run_entry(ranking(["a", "x", "y", "b", "z"]))}
+    qrels = {"q": {"a": 2, "b": 1}}
+
+    scores = evaluate_per_query(run, qrels, SUPPLEMENTARY_METRICS)["q"]
+
+    assert scores["precision@5"] == pytest.approx(2 / 5)
+    assert scores["precision@10"] == pytest.approx(2 / 10)
+    # F1@5 = 2PR/(P+R) with P = 0.4, R = 1.0
+    assert scores["f1@5"] == pytest.approx(2 * 0.4 * 1.0 / 1.4)
+    assert scores["hit_rate@1"] == 1.0
+    assert scores["hit_rate@5"] == 1.0
+
+
+def test_success_at_1_is_zero_when_the_top_document_is_irrelevant():
+    run = {"q": ranking_to_run_entry(ranking(["x", "a"]))}
+
+    scores = evaluate_per_query(run, {"q": {"a": 1}}, ("hit_rate@1", "hit_rate@5"))["q"]
+
+    assert scores == {"hit_rate@1": 0.0, "hit_rate@5": 1.0}

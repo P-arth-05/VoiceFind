@@ -1,6 +1,7 @@
 """Metric computation over document-level rankings (ARCHITECTURE.md §8, §9).
 
-Wraps `ranx` for nDCG@10, MRR and Recall@{1,5,10}.
+Wraps `ranx` for nDCG@10, MRR and Recall@{1,5,10} (primary), plus supplementary
+Precision@k, F1@k and Success@k (hit_rate@k) for the course report format.
 
 **Ranking is converted from rank, not score.** Each condition's `AggregatedDocResult.score` comes
 from a different stage (BM25 / RRF / cross-encoder) on an incomparable scale, and §8 makes input
@@ -16,6 +17,21 @@ from collections.abc import Iterable, Mapping, Sequence
 from voicefind.common.types import AggregatedDocResult, RelevanceJudgment
 
 METRICS: tuple[str, ...] = ("ndcg@10", "mrr", "recall@1", "recall@5", "recall@10")
+
+# Supplementary, set-based metrics requested by the course report format (precision / F1 /
+# "accuracy"). They are reported alongside the primary metrics above, never instead of them.
+# "Accuracy" for a ranked list is Success@k (hit_rate@k): was at least one relevant document in
+# the top k? Classification accuracy is undefined here because there is no fixed negative class.
+SUPPLEMENTARY_METRICS: tuple[str, ...] = (
+    "precision@5",
+    "precision@10",
+    "f1@5",
+    "f1@10",
+    "hit_rate@1",
+    "hit_rate@5",
+)
+
+REPORTED_METRICS: tuple[str, ...] = METRICS + SUPPLEMENTARY_METRICS
 
 BOOTSTRAP_RESAMPLES = 10_000
 BOOTSTRAP_CONFIDENCE = 0.95

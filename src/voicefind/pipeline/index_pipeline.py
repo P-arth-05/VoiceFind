@@ -52,6 +52,9 @@ class IndexReport:
     unchanged: int = 0
     deleted: int = 0
     skipped_ocr: int = 0
+    # Supported type but unreadable (password-protected, corrupt). Not stored, so a later run
+    # retries it if the file is fixed.
+    skipped_unreadable: int = 0
     chunks: int = 0
 
 
@@ -79,7 +82,16 @@ def index_corpus(
             logger.warning("No loader for filetype %s, skipping %s", scanned.filetype, scanned.doc_id)
             continue
 
-        extraction = loader.load(Path(scanned.path))
+        try:
+            extraction = loader.load(Path(scanned.path))
+        except Exception as error:  # noqa: BLE001 - one bad file must not abort the corpus
+            # Not silent: logged with the reason and counted in the report. Content is never
+            # logged, only the path and the error type (§14).
+            logger.warning(
+                "Skipping unreadable %s: %s: %s", scanned.path, type(error).__name__, error
+            )
+            report.skipped_unreadable += 1
+            continue
         document = Document(
             doc_id=scanned.doc_id,
             path=scanned.path,

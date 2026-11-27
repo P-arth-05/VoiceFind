@@ -353,3 +353,30 @@ def test_report_renders_the_full_matrix(dataset: RunPaths, embedder, cross_encod
         assert condition in rendered
     assert "chunking" in format_metadata(payload)
     assert format_matrix(payload).count("|") > 10
+
+
+def test_pooling_run_needs_no_judgments_and_scores_nothing(dataset: RunPaths):
+    """§15: the judgment pool is built from rankings produced BEFORE any qrels exist."""
+    from dataclasses import replace
+
+    from eval.pooling import build_pool
+
+    payload = run_ablation(
+        replace(dataset, qrels=None),
+        small_config(),
+        conditions=(Condition.BM25_ONLY,),
+        query_sources=(QUERY_SOURCE_TYPED, QUERY_SOURCE_ASR),
+    )
+
+    assert payload["run_metadata"]["mode"] == "pooling"
+    assert payload["run_metadata"]["dataset"]["qrels"] is None
+    for result in payload["results"]:
+        assert result["metrics"] == {} and result["per_query"] == {}
+        assert result["rankings"]
+    assert build_pool(payload)
+
+
+def test_scored_run_is_marked_as_scored(dataset: RunPaths):
+    payload = run_ablation(dataset, small_config(), conditions=(Condition.BM25_ONLY,))
+
+    assert payload["run_metadata"]["mode"] == "scored"

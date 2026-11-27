@@ -1,0 +1,17 @@
+# Local trial config — git-ignored because it contains personal document paths.
+logging:
+  level: INFO
+
+ingestion:
+  roots:
+    - D:/VoiceFind_Evaluation_Corpus
+
+tts:
+  backend: sapi
+
+rag:
+  backend: llama_cpp
+  model_path: data/models/qwen2.5-1.5b-instruct-q4_k_m.gguf
+  assistant_name: Jarvis
+  # Fewer passages = shorter prompt = faster answers on CPU (~1,200 chars each).
+  max_passages: 3

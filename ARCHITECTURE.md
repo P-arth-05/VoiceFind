@@ -495,6 +495,10 @@ This section exists because retrieval naturally produces chunk-level rankings, b
 5. Run `faster-whisper` on the recording to produce `asr_transcript`.
 6. Compute WER as edit_distance(`reference_transcript`, `asr_transcript`) / len(`reference_transcript`), logged per query (§9).
 
+**Approved deviation (2026-11-22, user decision): synthetic speech.** The author could not record every query, so steps 3–4 are replaced for the whole set by text-to-speech: Windows SAPI reads each `typed_text` verbatim, alternating two voices (Microsoft David and Zira), and `reference_transcript` is the exact synthesizer input, which is genuine ground truth because the synthesizer reads its input verbatim. This follows the TTS-then-ASR construction of Spoken SQuAD (Lee et al., 2018). Every row records `speech_source` (`tts:sapi:<voice>`); `eval/synthesize_spoken_queries.py` never overwrites an existing recording, so human recordings can still be added. **Limitation the report must state:** synthetic speech is cleaner and more regular than human speech, so measured WER underestimates real-user WER (measured: 1.6% corpus WER with `small.en`).
+
+**Approved query scope (2026-11-22, decided before any retrieval run):** from the author's 100-query list, categories asking by filename (1, 6), by date (7) or by unsupported file type (8), and one comparison request (q095), are excluded as outside the content-retrieval task; 59 intents remain, keeping the author's original numbering. Intents for which judging finds no relevant document are dropped, since their metrics are undefined.
+
 **Blind pooled relevance judging:**
 1. Run all 4 primary retrieval conditions (BM25-only, dense-only, hybrid RRF, hybrid RRF + reranking) on **both** the typed-query set and the Whisper-transcribed spoken-query set — 8 ranked document lists per intent after §8's aggregation.
 2. Build the judgment pool per intent as the union of top-k **document-level** results across all 4 conditions × both query sources. A document surfaced only by, e.g., dense retrieval on the spoken variant — and by nothing else — must still appear in the pool and be judged.

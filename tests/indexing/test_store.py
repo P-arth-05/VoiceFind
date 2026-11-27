@@ -139,3 +139,20 @@ def test_store_persists_to_disk(tmp_path: Path):
     with ChunkStore(db_path) as reopened:
         assert reopened.get_chunk("doc1-c0").text == "persisted"
         assert reopened.known_hashes() == {"doc1": "hash1"}
+
+
+def test_chunks_for_document_returns_only_that_document_in_order():
+    with ChunkStore() as store:
+        for doc_id in ("doc1", "doc2"):
+            store.upsert_document(make_document(doc_id))
+        store.replace_chunks("doc1", [make_chunk("doc1", 1, "second"), make_chunk("doc1", 0, "first")])
+        store.replace_chunks("doc2", [make_chunk("doc2", 0, "other")])
+
+        chunks = store.chunks_for_document("doc1")
+
+    assert [chunk.text for chunk in chunks] == ["first", "second"]
+
+
+def test_chunks_for_unknown_document_is_empty():
+    with ChunkStore() as store:
+        assert store.chunks_for_document("nope") == []

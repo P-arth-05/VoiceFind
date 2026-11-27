@@ -33,6 +33,7 @@ def reindex(request: Request) -> IndexResponse:
         unchanged=report.unchanged,
         deleted=report.deleted,
         skipped_ocr=report.skipped_ocr,
+        skipped_unreadable=report.skipped_unreadable,
         chunks=report.chunks,
     )
 

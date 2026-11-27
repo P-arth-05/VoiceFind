@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pymupdf
 
-from voicefind.ingestion.base import ExtractionResult, join_pages
+from voicefind.ingestion.base import ExtractionResult, UnreadableDocumentError, join_pages
 
 DEFAULT_MIN_CHARS_PER_PAGE = 32
 
@@ -22,6 +22,10 @@ class PdfLoader:
     def load(self, path: Path) -> ExtractionResult:
         pages: list[str] = []
         with pymupdf.open(path) as document:
+            # Many published PDFs carry only an owner password (restricting printing/editing);
+            # they open with an empty user password. One that needs a real password is skipped.
+            if document.needs_pass and not document.authenticate(""):
+                raise UnreadableDocumentError(f"{path.name} is password-protected")
             for page in document:
                 pages.append(page.get_text())
 

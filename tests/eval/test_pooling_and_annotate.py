@@ -245,3 +245,23 @@ def test_eval_dataset_directory_holds_only_the_real_dataset_files():
             f"unexpected file in eval/dataset: {path.name} — the real dataset must be "
             "human-authored, and nothing synthetic belongs here"
         )
+
+
+def test_open_reprompts_and_never_records_a_grade(monkeypatch):
+    """'o' opens the file and asks again; only a real grade is returned."""
+    from eval import annotate
+
+    answers = iter(["o", "o", "2"])
+    monkeypatch.setattr("builtins.input", lambda _prompt: next(answers))
+
+    assert annotate._prompt_grade() == "open"
+    assert annotate._prompt_grade() == "open"
+    assert annotate._prompt_grade() == 2
+
+
+def test_open_document_without_a_store_explains_instead_of_crashing(capsys):
+    from eval.annotate import open_document
+
+    open_document(None, "d1")
+
+    assert "pass --store" in capsys.readouterr().out

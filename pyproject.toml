@@ -34,7 +34,9 @@ dependencies = [
 # fastapi + uvicorn + pydantic (M12), streamlit (M15).
 
 [project.optional-dependencies]
-dev = ["pytest", "httpx"]
+dev = ["pytest", "httpx", "matplotlib>=3.8"]
+# Report figures (eval/figures.py): vector PDF charts for the LaTeX report.
+report = ["matplotlib>=3.8"]
 # Local answer generation. Installed separately on Windows: the sdist exceeds the 260-char path
 # limit, so use the prebuilt wheel index (see README).
 rag = ["llama-cpp-python"]

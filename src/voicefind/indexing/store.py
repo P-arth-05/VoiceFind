@@ -153,6 +153,14 @@ class ChunkStore:
         by_id = {row["chunk_id"]: _chunk_from_row(row) for row in rows}
         return [by_id[chunk_id] for chunk_id in chunk_ids if chunk_id in by_id]
 
+    def chunks_for_document(self, doc_id: str) -> list[Chunk]:
+        """One document's chunks in reading order, without scanning the whole corpus."""
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM chunks WHERE doc_id = ? ORDER BY chunk_index", (doc_id,)
+            ).fetchall()
+        return [_chunk_from_row(row) for row in rows]
+
     def iter_chunks(self) -> Iterator[Chunk]:
         # Materialized under the lock rather than streamed: a lazy cursor would hold the
         # connection across the caller's loop, which other threads also need.

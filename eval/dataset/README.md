@@ -13,9 +13,10 @@ transcripts of your own speech; `qrels.tsv` ties query intents to personal docum
 holds your voice. Evaluation reads them locally and verifies the corpus against the manifest
 before every run. Only this README is committed.
 
-Nothing synthetic may be placed here: query intents, recordings,
-verbatim transcripts and relevance judgments must all come from a person, or every reported
-metric is meaningless (CLAUDE.md §2.4).
+Query intents and relevance judgments must come from a person, or every reported metric is
+meaningless (CLAUDE.md §2.4). **Recordings are the one approved exception** (ARCHITECTURE.md §15,
+2026-11-22): the spoken set is text-to-speech, produced by `eval/synthesize_spoken_queries.py`,
+and every row says so in its `speech_source` field.
 
 Follow `eval/collection_protocol.md` to populate it. A test asserts this directory stays free
 of generated data.

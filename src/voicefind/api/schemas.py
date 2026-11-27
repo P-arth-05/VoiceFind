@@ -99,6 +99,7 @@ class IndexResponse(BaseModel):
     unchanged: int
     deleted: int
     skipped_ocr: int
+    skipped_unreadable: int = 0
     chunks: int
 
 

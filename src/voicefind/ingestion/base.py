@@ -42,3 +42,8 @@ def join_pages(pages: list[str], separator: str = "\n") -> tuple[str, list[int]]
 
 class UnsupportedFiletypeError(ValueError):
     pass
+
+
+class UnreadableDocumentError(ValueError):
+    """The file exists and has a supported type but its content cannot be read (e.g. a PDF that
+    requires a password, or a corrupt file). The indexer skips and counts these."""

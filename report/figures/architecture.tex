@@ -1,0 +1,57 @@
+% VoiceFind system architecture (ARCHITECTURE.md §2), drawn in TikZ so it stays vector and
+% editable. Offline indexing runs top-left to right; the online query path runs along the bottom.
+\begin{tikzpicture}[
+    node distance=5mm and 6mm,
+    box/.style={draw=black!70, rounded corners=2pt, fill=#1, align=center,
+                font=\footnotesize, minimum height=9mm, text width=20mm, inner sep=2pt},
+    box/.default=white,
+    store/.style={box=black!6, text width=17mm},
+    opt/.style={box=white, dashed},
+    arr/.style={-{Stealth[length=2mm]}, black!75, thick},
+    lbl/.style={font=\scriptsize\itshape, text=black!60},
+  ]
+  % ---- offline indexing --------------------------------------------------
+  \node[box=blue!8]            (docs)  {User documents\\{\scriptsize PDF, DOCX, PPTX, TXT}\\{\scriptsize read-only}};
+  \node[box, right=of docs]    (ing)   {Ingestion\\{\scriptsize text + metadata,\\ SHA-256 ids}};
+  \node[box, right=of ing]     (chk)   {Chunking\\{\scriptsize 220 words,\\ 40 overlap}};
+  \node[store, above right=2mm and 6mm of chk] (bm)  {BM25 index\\{\scriptsize JSON tokens}};
+  \node[store, below right=2mm and 6mm of chk] (fa)  {FAISS index\\{\scriptsize MiniLM, cosine}};
+  \node[store, right=22mm of chk] (db) {SQLite\\{\scriptsize chunks, metadata}};
+  \draw[arr] (docs) -- (ing);
+  \draw[arr] (ing) -- (chk);
+  \draw[arr] (chk.east) -- ++(2mm,0) |- (bm.west);
+  \draw[arr] (chk.east) -- ++(2mm,0) |- (fa.west);
+  \draw[arr] (chk.north) -- ++(0,9mm) -| (db.north);
+  \node[lbl, above=0mm of ing] {offline, incremental};
+
+  % ---- online query path -------------------------------------------------
+  \node[box=orange!10, below=24mm of docs] (voice) {Spoken query\\{\scriptsize microphone}};
+  \node[box, right=of voice]  (asr)   {Whisper ASR\\{\scriptsize small.en, VAD}};
+  \node[box=orange!10, below=4mm of voice] (typed) {Typed query};
+  \node[box, right=of asr]    (ret)   {BM25 + Dense\\retrieval\\{\scriptsize top 100 chunks each}};
+  \node[box, right=of ret]    (rrf)   {RRF fusion\\{\scriptsize $k=60$}};
+  \node[box, right=of rrf]    (ce)    {Cross-encoder\\rerank\\{\scriptsize top 20}};
+  \node[box, below=6mm of ce] (agg)   {Chunk$\to$document\\aggregation\\{\scriptsize first occurrence}};
+  \node[box=green!10, left=of agg] (res) {Ranked files\\+ passages};
+  \node[opt, left=of res]  (rag)  {Grounded answer\\{\scriptsize local LLM, optional}};
+  \node[opt, left=of rag]  (tts)  {Speech output\\{\scriptsize optional}};
+
+  \draw[arr] (voice) -- (asr);
+  \draw[arr] (asr) -- (ret);
+  \draw[arr] (typed.east) -| (ret.south);
+  \draw[arr] (ret) -- (rrf);
+  \draw[arr] (rrf) -- (ce);
+  \draw[arr] (ce) -- (agg);
+  \draw[arr] (agg) -- (res);
+  \draw[arr, dashed] (res) -- (rag);
+  \draw[arr, dashed] (rag) -- (tts);
+  \draw[arr, black!40] (bm.south) -- ++(0,-3mm) -| ([xshift=-3mm]ret.north);
+  \draw[arr, black!40] (fa.south) |- ([yshift=6mm]ret.north) -- ([xshift=3mm]ret.north);
+
+  % ---- evaluation --------------------------------------------------------
+  \node[box=black!3, below=6mm of rag, text width=78mm] (eval)
+    {Evaluation harness: 4 conditions $\times$ \{typed, spoken\} scored against the same
+     intent-level relevance judgments; nDCG@10, MRR, Recall@$k$, Precision@$k$, F1@$k$, WER,
+     bootstrap CIs};
+  \draw[arr, black!50] (agg.south) |- (eval.east);
+\end{tikzpicture}

@@ -33,7 +33,7 @@ from eval.dataset_io import (
     check_queries_are_judged,
 )
 from eval.asr_metrics import corpus_wer, transcript_diff, word_error_rate
-from eval.metrics import METRICS, evaluate, evaluate_per_query, qrels_to_mapping, ranking_to_run_entry
+from eval.metrics import REPORTED_METRICS, evaluate, evaluate_per_query, qrels_to_mapping, ranking_to_run_entry
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +45,9 @@ QUERY_SOURCE_ASR = "asr"
 class RunPaths:
     corpus_manifest: Path
     queries: Path
-    qrels: Path
+    # None = pooling run: rankings only, before any judgments exist (§15 step 1). Nothing is
+    # scored, so a pooling run can never be mistaken for a result.
+    qrels: Path | None
     results_dir: Path
 
 
@@ -84,9 +86,11 @@ def run_ablation(
     manifest.verify(corpus_root)
 
     queries = load_queries(paths.queries)
-    judgments = load_qrels(paths.qrels)
-    check_queries_are_judged(queries, judgments)
-    qrels = qrels_to_mapping(judgments)
+    qrels: dict[str, dict[str, int]] | None = None
+    if paths.qrels is not None:
+        judgments = load_qrels(paths.qrels)
+        check_queries_are_judged(queries, judgments)
+        qrels = qrels_to_mapping(judgments)
 
     store = ChunkStore()
     try:
@@ -214,7 +218,7 @@ def _run_one(
     condition: Condition,
     source: str,
     queries: list[QueryRecord],
-    qrels: dict[str, dict[str, int]],
+    qrels: dict[str, dict[str, int]] | None,
     config: AppConfig,
 ) -> ConditionResult:
     run: dict[str, dict[str, float]] = {}
@@ -236,8 +240,11 @@ def _run_one(
         condition=condition.value,
         query_source=source,
         queries_scored=len(run),
-        metrics={k: float(v) for k, v in evaluate(run, qrels, METRICS).items()},
-        per_query=evaluate_per_query(run, qrels, METRICS),
+        metrics=(
+            {} if qrels is None
+            else {k: float(v) for k, v in evaluate(run, qrels, REPORTED_METRICS).items()}
+        ),
+        per_query={} if qrels is None else evaluate_per_query(run, qrels, REPORTED_METRICS),
         rankings=rankings,
     )
 
@@ -249,13 +256,17 @@ def _run_metadata(config: AppConfig, paths: RunPaths, manifest, index_report) ->
         "git_commit": _git_commit(),
         "python_version": sys.version.split()[0],
         "platform": platform.platform(),
-        "metrics": list(METRICS),
+        "mode": "pooling" if paths.qrels is None else "scored",
+        "metrics": [] if paths.qrels is None else list(REPORTED_METRICS),
         "corpus": {
             "manifest": str(paths.corpus_manifest),
             "root": manifest.root,
             "document_count": len(manifest.documents),
         },
-        "dataset": {"queries": str(paths.queries), "qrels": str(paths.qrels)},
+        "dataset": {
+            "queries": str(paths.queries),
+            "qrels": None if paths.qrels is None else str(paths.qrels),
+        },
         "index_report": asdict(index_report),
         "config": {
             "chunking": asdict(config.chunking),

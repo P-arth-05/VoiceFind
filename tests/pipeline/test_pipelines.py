@@ -204,3 +204,46 @@ def test_results_are_document_level_and_deduplicated(corpus: Path, store: ChunkS
     doc_ids = [result.doc_id for result in results]
     assert len(doc_ids) == len(set(doc_ids))
     assert [result.rank for result in results] == list(range(1, len(results) + 1))
+
+
+def _encrypted_pdf(path: Path, text: str, user_pw: str) -> None:
+    import pymupdf
+
+    document = pymupdf.open()
+    document.new_page().insert_text((72, 72), text)
+    document.save(
+        str(path),
+        encryption=pymupdf.PDF_ENCRYPT_AES_256,
+        owner_pw="owner-secret",
+        user_pw=user_pw,
+        permissions=pymupdf.PDF_PERM_ACCESSIBILITY,
+    )
+    document.close()
+
+
+def test_password_protected_pdf_is_skipped_and_counted_not_fatal(tmp_path: Path, store: ChunkStore):
+    """Regression: one password-protected PDF in a 1,000-file public dataset aborted indexing of
+    the whole corpus with 'document closed or encrypted'."""
+    root = tmp_path / "docs"
+    root.mkdir()
+    _encrypted_pdf(root / "locked.pdf", "secret deadlock notes " * 20, user_pw="needs-this")
+    (root / "notes.txt").write_text("Deadlock requires circular wait. " * 10, encoding="utf-8")
+
+    _, report = index_corpus([root], store)
+
+    assert report.skipped_unreadable == 1
+    assert report.indexed == 1
+    assert report.chunks > 0
+
+
+def test_owner_password_only_pdf_is_still_indexed(tmp_path: Path, store: ChunkStore):
+    """PDFs restricted only by an owner password open with an empty user password."""
+    root = tmp_path / "docs"
+    root.mkdir()
+    _encrypted_pdf(root / "restricted.pdf", "paging and page faults explained " * 20, user_pw="")
+
+    _, report = index_corpus([root], store)
+
+    assert report.skipped_unreadable == 0
+    assert report.indexed == 1
+    assert report.chunks > 0
